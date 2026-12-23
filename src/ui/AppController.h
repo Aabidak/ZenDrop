@@ -1,0 +1,170 @@
+#pragma once
+
+#include "../core/Config.h"
+#include "../core/Discovery.h"
+#include "../core/Environment.h"
+#include "../core/Identity.h"
+#include "../core/SingleInstance.h"
+#include "../core/TransferEngine.h"
+#include "../overlay/CaelestiaThemeAdapter.h"
+#include "../overlay/OverlayController.h"
+
+#include <QObject>
+#include <QSystemTrayIcon>
+#include <QVariantList>
+#include <QVariantMap>
+
+namespace zendrop {
+
+class AppController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString version READ version CONSTANT)
+    Q_PROPERTY(QString deviceId READ deviceId CONSTANT)
+    Q_PROPERTY(QString shortFingerprint READ shortFingerprint CONSTANT)
+    Q_PROPERTY(QString localAddress READ localAddress NOTIFY networkChanged)
+    Q_PROPERTY(int listenPort READ listenPort NOTIFY networkChanged)
+    Q_PROPERTY(QString pairUri READ pairUri NOTIFY networkChanged)
+    Q_PROPERTY(QString pairQrSvg READ pairQrSvg NOTIFY networkChanged)
+    Q_PROPERTY(bool onboardingCompleted READ onboardingCompleted NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantMap settings READ settingsMap NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantMap envInfo READ envInfoMap CONSTANT)
+    Q_PROPERTY(QVariantList peers READ peersList NOTIFY peersChanged)
+    Q_PROPERTY(QVariantMap activeSession READ activeSessionMap NOTIFY sessionChanged)
+    Q_PROPERTY(QVariantMap pendingRequest READ pendingRequestMap NOTIFY pendingRequestChanged)
+    Q_PROPERTY(QVariantMap pendingTransferOffer READ pendingTransferOfferMap NOTIFY pendingOfferChanged)
+    Q_PROPERTY(QVariantList transfers READ transfersList NOTIFY transfersChanged)
+    Q_PROPERTY(QVariantList history READ historyList NOTIFY historyChanged)
+    Q_PROPERTY(QVariantList trustedPeers READ trustedPeersList NOTIFY trustedChanged)
+    Q_PROPERTY(QVariantList selectedFiles READ selectedFilesList NOTIFY selectionChanged)
+    Q_PROPERTY(qint64 selectedTotalBytes READ selectedTotalBytes NOTIFY selectionChanged)
+    Q_PROPERTY(QString bannerMessage READ bannerMessage NOTIFY bannerChanged)
+    Q_PROPERTY(bool bannerIsError READ bannerIsError NOTIFY bannerChanged)
+    Q_PROPERTY(bool thunarInstalled READ thunarInstalled NOTIFY settingsChanged)
+    Q_PROPERTY(QObject* caelestiaTheme READ caelestiaTheme CONSTANT)
+
+public:
+    AppController(Identity* identity,
+                  ConfigStore* config,
+                  DiscoveryService* discovery,
+                  TransferEngine* engine,
+                  CaelestiaThemeAdapter* caelestia,
+                  OverlayController* overlay,
+                  const RuntimeEnvironment& env,
+                  QObject* parent = nullptr);
+
+    QString version() const { return QStringLiteral("1.0.0"); }
+    QString deviceId() const { return m_identity->deviceId(); }
+    QString shortFingerprint() const { return m_identity->shortFingerprint(); }
+    QString localAddress() const;
+    int listenPort() const { return m_engine->listenPort(); }
+    QString pairUri() const;
+    QString pairQrSvg() const;
+    bool onboardingCompleted() const { return m_config->settings().onboardingCompleted; }
+    QVariantMap settingsMap() const { return m_config->settingsToJson().toVariantMap(); }
+    QVariantMap envInfoMap() const { return EnvironmentDetector::toJson(m_env).toVariantMap(); }
+    QVariantList peersList() const;
+    QVariantMap activeSessionMap() const;
+    QVariantMap pendingRequestMap() const;
+    QVariantMap pendingTransferOfferMap() const;
+    QVariantList transfersList() const;
+    QVariantList historyList() const;
+    QVariantList trustedPeersList() const;
+    QVariantList selectedFilesList() const;
+    qint64 selectedTotalBytes() const { return m_selectedTotalBytes; }
+    QString bannerMessage() const { return m_bannerMessage; }
+    bool bannerIsError() const { return m_bannerIsError; }
+    bool thunarInstalled() const;
+    QObject* caelestiaTheme() const { return m_caelestia; }
+
+    void setupTray(QWindow* mainWindow);
+    void preloadSharedPaths(const QStringList& paths);
+    QJsonObject liveStatusJson() const;
+
+    Q_INVOKABLE void completeOnboarding(const QString& deviceName,
+                                        const QString& avatarId,
+                                        const QString& receiveDir,
+                                        bool discoverable,
+                                        bool animationsEnabled);
+    Q_INVOKABLE void setSetting(const QString& key, const QVariant& value);
+    Q_INVOKABLE void refreshDiscovery();
+    Q_INVOKABLE void connectToDevice(const QString& deviceId);
+    Q_INVOKABLE void connectManual(const QString& host, int port);
+    Q_INVOKABLE void connectPairQr(const QString& uri);
+    Q_INVOKABLE void acceptIncomingRequest(const QString& sessionId, bool trustPeer);
+    Q_INVOKABLE void declineIncomingRequest(const QString& sessionId);
+    Q_INVOKABLE void cancelOutgoingConnection();
+    Q_INVOKABLE void disconnectSession();
+
+    Q_INVOKABLE void addLocalUrls(const QVariantList& urls);
+    Q_INVOKABLE void addLocalPaths(const QStringList& paths);
+    Q_INVOKABLE void removeSelectedFile(int index);
+    Q_INVOKABLE void clearSelectedFiles();
+    Q_INVOKABLE void sendSelectedFiles();
+    Q_INVOKABLE void requestFilesFromPeer(const QString& note);
+    Q_INVOKABLE void acceptTransferOffer(const QString& transferId, const QString& conflictPolicy);
+    Q_INVOKABLE void declineTransferOffer(const QString& transferId);
+    Q_INVOKABLE void cancelTransfer(const QString& transferId);
+
+    Q_INVOKABLE void revokeTrustedPeer(const QString& deviceId);
+    Q_INVOKABLE void setTrustedAutoAccept(const QString& deviceId, bool autoAccept);
+    Q_INVOKABLE void removeHistoryItem(const QString& transferId);
+    Q_INVOKABLE void clearHistory();
+    Q_INVOKABLE void openReceivedFolder();
+    Q_INVOKABLE void openLocalPath(const QString& path);
+    Q_INVOKABLE void clearBanner();
+    Q_INVOKABLE void previewFluidWave(int mode, int freezeAtMs = -1);
+    Q_INVOKABLE void dismissActiveOverlay();
+    Q_INVOKABLE bool installThunarIntegration();
+    Q_INVOKABLE bool uninstallThunarIntegration();
+    Q_INVOKABLE QString formatBytes(qint64 bytes) const;
+
+    void sendDesktopNotification(const QString& title, const QString& body);
+
+signals:
+    void networkChanged();
+    void settingsChanged();
+    void peersChanged();
+    void sessionChanged();
+    void pendingRequestChanged();
+    void pendingOfferChanged();
+    void transfersChanged();
+    void historyChanged();
+    void trustedChanged();
+    void selectionChanged();
+    void bannerChanged();
+    void requestShowWindow();
+    void navigateToTab(int tabIndex);
+
+private:
+    void syncTrustToDiscovery();
+    void setBanner(const QString& msg, bool isError = false);
+    void recomputeSelectedSize();
+
+    Identity* m_identity = nullptr;
+    ConfigStore* m_config = nullptr;
+    DiscoveryService* m_discovery = nullptr;
+    TransferEngine* m_engine = nullptr;
+    CaelestiaThemeAdapter* m_caelestia = nullptr;
+    OverlayController* m_overlay = nullptr;
+    RuntimeEnvironment m_env;
+
+    QString m_activeSessionId;
+    PeerSessionInfo m_activeSession;
+    bool m_hasActiveSession = false;
+
+    PeerSessionInfo m_pendingRequest;
+    bool m_hasPendingRequest = false;
+
+    TransferState m_pendingOffer;
+    bool m_hasPendingOffer = false;
+
+    QStringList m_selectedPaths;
+    QVariantList m_selectedMeta;
+    qint64 m_selectedTotalBytes = 0;
+
+    QString m_bannerMessage;
+    bool m_bannerIsError = false;
+    QSystemTrayIcon* m_tray = nullptr;
+};
+
+} // namespace zendrop

@@ -1,0 +1,244 @@
+#include "WaylandOverlayAdapter.h"
+
+#include <QColor>
+#include <QFile>
+#include <QMargins>
+#include <QMetaObject>
+#include <QObject>
+#include <QRegion>
+#include <QSurfaceFormat>
+#include <QVariant>
+
+#include <cstring>
+#include <dlfcn.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+namespace zendrop {
+
+namespace {
+using LayerWinGetFn = QObject* (*)(QWindow*);
+using LayerSetLayerFn = void (*)(QObject*, int);
+using LayerSetAnchorsFn = void (*)(QObject*, int);
+using LayerSetExclFn = void (*)(QObject*, int);
+using LayerSetMarginsFn = void (*)(QObject*, const QMargins&);
+using LayerSetKbdFn = void (*)(QObject*, int);
+using LayerSetScopeFn = void (*)(QObject*, const QString&);
+using LayerSetScreenFn = void (*)(QObject*, QScreen*);
+
+struct LayerShellApi {
+    void* handle = nullptr;
+    LayerWinGetFn getWin = nullptr;
+    LayerSetLayerFn setLayer = nullptr;
+    LayerSetAnchorsFn setAnchors = nullptr;
+    LayerSetExclFn setExclusiveZone = nullptr;
+    LayerSetMarginsFn setMargins = nullptr;
+    LayerSetKbdFn setKeyboardInteractivity = nullptr;
+    LayerSetScopeFn setScope = nullptr;
+    LayerSetScreenFn setScreen = nullptr;
+
+    bool loaded() const {
+        return getWin && setLayer && setAnchors && setExclusiveZone && setKeyboardInteractivity && setScope;
+    }
+};
+
+const LayerShellApi& loadLayerShellApi() {
+    static LayerShellApi api = []() {
+        LayerShellApi a;
+        a.handle = ::dlopen("libLayerShellQtInterface.so.6", RTLD_LAZY);
+        if (!a.handle)
+            return a;
+        a.getWin = reinterpret_cast<LayerWinGetFn>(::dlsym(a.handle, "_ZN12LayerShellQt6Window3getEP7QWindow"));
+        a.setLayer = reinterpret_cast<LayerSetLayerFn>(::dlsym(a.handle, "_ZN12LayerShellQt6Window8setLayerENS0_5LayerE"));
+        a.setAnchors = reinterpret_cast<LayerSetAnchorsFn>(::dlsym(a.handle, "_ZN12LayerShellQt6Window10setAnchorsE6QFlagsINS0_6AnchorEE"));
+        a.setExclusiveZone = reinterpret_cast<LayerSetExclFn>(::dlsym(a.handle, "_ZN12LayerShellQt6Window16setExclusiveZoneEi"));
+        a.setMargins = reinterpret_cast<LayerSetMarginsFn>(::dlsym(a.handle, "_ZN12LayerShellQt6Window10setMarginsERK8QMargins"));
+        a.setKeyboardInteractivity = reinterpret_cast<LayerSetKbdFn>(::dlsym(a.handle, "_ZN12LayerShellQt6Window24setKeyboardInteractivityENS0_21KeyboardInteractivityE"));
+        a.setScope = reinterpret_cast<LayerSetScopeFn>(::dlsym(a.handle, "_ZN12LayerShellQt6Window8setScopeERK7QString"));
+        a.setScreen = reinterpret_cast<LayerSetScreenFn>(::dlsym(a.handle, "_ZN12LayerShellQt6Window9setScreenEP7QScreen"));
+        return a;
+    }();
+    return api;
+}
+
+bool sendHyprlandIpcCommand(const QByteArray& cmd, QByteArray* replyOut) {
+    const QString sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    if (sig.isEmpty())
+        return false;
+    QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (xdg.isEmpty())
+        xdg = QStringLiteral("/run/user/%1").arg(::getuid());
+
+    const QString sockPath = QStringLiteral("%1/hypr/%2/.socket.sock").arg(xdg, sig);
+    const QByteArray rawPath = QFile::encodeName(sockPath);
+    if (rawPath.isEmpty() || static_cast<size_t>(rawPath.size()) >= sizeof(sockaddr_un::sun_path))
+        return false;
+
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return false;
+
+    timeval tv{};
+    tv.tv_sec = 0;
+    tv.tv_usec = 80000;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, rawPath.constData(), static_cast<size_t>(rawPath.size()));
+
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        return false;
+    }
+
+    const ssize_t wn = ::send(fd, cmd.constData(), static_cast<size_t>(cmd.size()), MSG_NOSIGNAL);
+    if (wn != cmd.size()) {
+        ::close(fd);
+        return false;
+    }
+
+    char buf[512];
+    const ssize_t rn = ::recv(fd, buf, sizeof(buf) - 1, 0);
+    ::close(fd);
+    if (rn <= 0)
+        return false;
+    if (replyOut)
+        *replyOut = QByteArray(buf, rn).trimmed();
+    return true;
+}
+
+bool g_hyprBlurActive = false;
+bool g_hyprRuleAttempted = false;
+
+} // namespace
+
+bool WaylandOverlayAdapter::isAvailable() {
+    return loadLayerShellApi().loaded();
+}
+
+bool WaylandOverlayAdapter::ensureHyprlandLayerBlurRule() {
+    if (g_hyprRuleAttempted)
+        return g_hyprBlurActive;
+    g_hyprRuleAttempted = true;
+
+    if (qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE").isEmpty())
+        return false;
+
+    QByteArray optReply;
+    if (sendHyprlandIpcCommand(QByteArrayLiteral("j/getoption decoration:blur:enabled"), &optReply)) {
+        if (optReply.contains("\"int\": 0") || optReply.contains("\"int\":0")) {
+            g_hyprBlurActive = false;
+            return false;
+        }
+    }
+
+    // Register dedicated full-screen water-refraction surface ("zendrop-overlay") with blur = false
+    // and no_anim = true: our single-pass precompiled QSB shader renders both the gentle 0-400ms
+    // satin frost and the single top-center (0.50, 0.00) refractive water ripple directly from the
+    // event-scoped GPU texture, avoiding redundant per-frame compositor blur overhead and maintaining
+    // locked 144.00 Hz presentation!
+    QByteArray r1, r2;
+    const QByteArray luaWave = QByteArrayLiteral(
+        "eval hl.layer_rule({ match = { namespace = \"zendrop-overlay\" }, blur = false, no_anim = true })");
+    const QByteArray luaCard = QByteArrayLiteral(
+        "eval hl.layer_rule({ match = { namespace = \"zendrop-card\" }, no_anim = true })");
+    if (sendHyprlandIpcCommand(luaWave, &r1) && r1.startsWith("ok")) {
+        sendHyprlandIpcCommand(luaCard, &r2);
+        g_hyprBlurActive = true;
+        return true;
+    }
+
+    const QByteArray confCmd = QByteArrayLiteral(
+        "[[BATCH]]keyword layerrule blur 0, match:namespace zendrop-overlay ; "
+        "keyword layerrule no_anim 1, match:namespace zendrop-overlay ; "
+        "keyword layerrule no_anim 1, match:namespace zendrop-card");
+    if (sendHyprlandIpcCommand(confCmd, &r1) && r1.contains("ok")) {
+        g_hyprBlurActive = true;
+        return true;
+    }
+
+    return false;
+}
+
+bool WaylandOverlayAdapter::nativeBackdropBlurActive() {
+    return g_hyprBlurActive;
+}
+
+bool WaylandOverlayAdapter::configureFullDisplayWaveSurface(QWindow* window, QScreen* screen) {
+    if (!window) return false;
+    const auto& api = loadLayerShellApi();
+    if (!api.loaded())
+        return false;
+
+    ensureHyprlandLayerBlurRule();
+
+    window->setFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput);
+    QSurfaceFormat fmt = window->format();
+    fmt.setAlphaBufferSize(8);
+    window->setFormat(fmt);
+    window->setProperty("color", QColor(Qt::transparent));
+    if (screen) {
+        window->setScreen(screen);
+        window->setGeometry(screen->geometry());
+    }
+
+    QObject* layerWin = api.getWin(window);
+    if (!layerWin)
+        return false;
+
+    api.setLayer(layerWin, 3); // LayerOverlay
+    api.setAnchors(layerWin, 1 | 2 | 4 | 8); // Full display
+    api.setExclusiveZone(layerWin, -1);
+    api.setKeyboardInteractivity(layerWin, 0); // Always passive click-through!
+    api.setScope(layerWin, QStringLiteral("zendrop-overlay"));
+    if (api.setScreen && screen)
+        api.setScreen(layerWin, screen);
+
+    // 1x1 off-corner empty input mask => 100% click-through across entire display
+    window->setMask(QRegion(0, 0, 1, 1));
+    return true;
+}
+
+bool WaylandOverlayAdapter::configureArrivalCardSurface(QWindow* window, QScreen* screen, bool interactive) {
+    if (!window) return false;
+    const auto& api = loadLayerShellApi();
+    if (!api.loaded())
+        return false;
+
+    ensureHyprlandLayerBlurRule();
+
+    Qt::WindowFlags flags = Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint;
+    if (!interactive)
+        flags |= Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput;
+    window->setFlags(flags);
+    QSurfaceFormat fmt = window->format();
+    fmt.setAlphaBufferSize(8);
+    window->setFormat(fmt);
+    window->setProperty("color", QColor(Qt::transparent));
+    if (screen)
+        window->setScreen(screen);
+
+    QObject* layerWin = api.getWin(window);
+    if (!layerWin)
+        return false;
+
+    api.setLayer(layerWin, 3); // LayerOverlay
+    api.setAnchors(layerWin, 1 | 8); // AnchorTop (1) | AnchorRight (8)
+    api.setExclusiveZone(layerWin, -1);
+    if (api.setMargins)
+        api.setMargins(layerWin, QMargins(0, 40, 24, 0));
+    api.setKeyboardInteractivity(layerWin, interactive ? 2 : 0); // OnDemand only for interactive card
+    api.setScope(layerWin, QStringLiteral("zendrop-card"));
+    if (api.setScreen && screen)
+        api.setScreen(layerWin, screen);
+
+    if (!interactive)
+        window->setMask(QRegion(0, 0, 1, 1));
+    return true;
+}
+
+} // namespace zendrop

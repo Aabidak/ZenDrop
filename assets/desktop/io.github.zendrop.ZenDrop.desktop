@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ZenDrop
+GenericName=Nearby File Sharing
+Comment=Share seamlessly with nearby Linux devices over encrypted local connections
+Exec=zendrop %F
+Icon=zendrop
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=share;nearby;transfer;files;lan;mdns;airdrop;shareit;zendrop;
+StartupNotify=true
+StartupWMClass=zendrop
+X-Desktop-File-Install-Version=0.27

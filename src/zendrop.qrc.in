@@ -1,0 +1,22 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="zendrop.svg">@CMAKE_CURRENT_SOURCE_DIR@/assets/icons/zendrop.svg</file>
+    </qresource>
+    <qresource prefix="/shaders">
+        <file alias="fluid_wave.frag.qsb">@FLUID_SHADER_QSB@</file>
+    </qresource>
+    <qresource prefix="/qml">
+        <file alias="Main.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/Main.qml</file>
+        <file alias="Theme.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/Theme.qml</file>
+        <file alias="OnboardingView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/OnboardingView.qml</file>
+        <file alias="NearbyView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/NearbyView.qml</file>
+        <file alias="SendView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/SendView.qml</file>
+        <file alias="SessionView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/SessionView.qml</file>
+        <file alias="TransfersView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/TransfersView.qml</file>
+        <file alias="TrustedView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/TrustedView.qml</file>
+        <file alias="SettingsView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/SettingsView.qml</file>
+        <file alias="FluidOverlay.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/FluidOverlay.qml</file>
+        <file alias="OverlayCard.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/OverlayCard.qml</file>
+        <file alias="ZenSwitch.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/ZenSwitch.qml</file>
+    </qresource>
+</RCC>
