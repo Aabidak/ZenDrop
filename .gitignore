@@ -1,0 +1,7 @@
+build/
+dist/
+*.part
+*.o
+*.tmp
+.DS_Store
+__pycache__/
