@@ -1,0 +1,493 @@
+#include "Config.h"
+
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QStandardPaths>
+#include <sys/stat.h>
+
+namespace zendrop {
+
+namespace {
+constexpr int kCurrentDbVersion = 1;
+}
+
+ConfigStore::~ConfigStore() {
+    if (m_db) {
+        sqlite3_close(m_db);
+        m_db = nullptr;
+    }
+}
+
+bool ConfigStore::init(const QString& customBaseDir, QString* errorOut) {
+    const QString envOverride = qEnvironmentVariable("ZENDROP_HOME");
+    const QString base = !customBaseDir.isEmpty() ? customBaseDir : envOverride;
+
+    if (!base.isEmpty()) {
+        m_configDir = base + QStringLiteral("/config");
+        m_dataDir = base + QStringLiteral("/data");
+        m_cacheDir = base + QStringLiteral("/cache");
+    } else {
+        const QString xdgCfg = qEnvironmentVariable("XDG_CONFIG_HOME",
+                                                    QDir::homePath() + QStringLiteral("/.config"));
+        const QString xdgData = qEnvironmentVariable("XDG_DATA_HOME",
+                                                     QDir::homePath() + QStringLiteral("/.local/share"));
+        const QString xdgCache = qEnvironmentVariable("XDG_CACHE_HOME",
+                                                      QDir::homePath() + QStringLiteral("/.cache"));
+        m_configDir = xdgCfg + QStringLiteral("/zendrop");
+        m_dataDir = xdgData + QStringLiteral("/zendrop");
+        m_cacheDir = xdgCache + QStringLiteral("/zendrop");
+    }
+
+    for (const QString& d : {m_configDir, m_dataDir, m_cacheDir}) {
+        if (!QDir().mkpath(d)) {
+            if (errorOut) *errorOut = QStringLiteral("Failed to create directory: ") + d;
+            return false;
+        }
+    }
+    ::chmod(QFile::encodeName(m_dataDir).constData(), 0700);
+
+    // Default receiving directory
+    const QString dl = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    m_settings.receiveDir = (!base.isEmpty())
+        ? (base + QStringLiteral("/received"))
+        : ((dl.isEmpty() ? QDir::homePath() + QStringLiteral("/Downloads") : dl) + QStringLiteral("/ZenDrop"));
+
+    loadSettings();
+    if (!openDatabase(errorOut))
+        return false;
+    pruneOldHistory();
+    return true;
+}
+
+bool ConfigStore::loadSettings() {
+    QFile f(settingsPath());
+    if (!f.exists() || !f.open(QIODevice::ReadOnly))
+        return false;
+
+    QJsonParseError perr{};
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+
+    const QJsonObject o = doc.object();
+    m_settings.schemaVersion = o.value(QStringLiteral("schemaVersion")).toInt(1);
+    m_settings.onboardingCompleted = o.value(QStringLiteral("onboardingCompleted")).toBool(false);
+    const QString dname = o.value(QStringLiteral("deviceName")).toString().trimmed();
+    if (!dname.isEmpty()) m_settings.deviceName = dname.left(48);
+    m_settings.avatarId = o.value(QStringLiteral("avatarId")).toString(m_settings.avatarId);
+    const QString rdir = o.value(QStringLiteral("receiveDir")).toString().trimmed();
+    if (!rdir.isEmpty()) m_settings.receiveDir = rdir;
+    m_settings.discoverable = o.value(QStringLiteral("discoverable")).toBool(false);
+    m_settings.hiddenTrustedOnly = o.value(QStringLiteral("hiddenTrustedOnly")).toBool(false);
+    m_settings.requireRequestConfirm = o.value(QStringLiteral("requireRequestConfirm")).toBool(true);
+    m_settings.requireTransferConfirm = o.value(QStringLiteral("requireTransferConfirm")).toBool(true);
+    m_settings.animationsEnabled = o.value(QStringLiteral("animationsEnabled")).toBool(true);
+    const QString preset = o.value(QStringLiteral("animationPreset")).toString(QStringLiteral("signature")).trimmed().toLower();
+    m_settings.animationPreset = (preset == QLatin1String("elegant") || preset == QLatin1String("cinematic"))
+        ? preset
+        : QStringLiteral("signature");
+    m_settings.animationIntensity = qBound(0.25, o.value(QStringLiteral("animationIntensity")).toDouble(0.85), 1.0);
+    m_settings.reducedMotion = o.value(QStringLiteral("reducedMotion")).toBool(false);
+    m_settings.multiMonitorAnimation = o.value(QStringLiteral("multiMonitorAnimation")).toBool(false);
+    m_settings.accentColor = o.value(QStringLiteral("accentColor")).toString(m_settings.accentColor);
+    m_settings.themeMode = o.value(QStringLiteral("themeMode")).toString(m_settings.themeMode);
+    m_settings.notificationSounds = o.value(QStringLiteral("notificationSounds")).toBool(false);
+    m_settings.respectDnd = o.value(QStringLiteral("respectDnd")).toBool(true);
+    m_settings.respectFullscreen = o.value(QStringLiteral("respectFullscreen")).toBool(true);
+    m_settings.maxConcurrentTransfers = qBound(1, o.value(QStringLiteral("maxConcurrentTransfers")).toInt(2), 4);
+    m_settings.bandwidthLimitKbps = qMax(0, o.value(QStringLiteral("bandwidthLimitKbps")).toInt(0));
+    m_settings.historyRetentionDays = qBound(1, o.value(QStringLiteral("historyRetentionDays")).toInt(30), 365);
+    m_settings.autoStart = o.value(QStringLiteral("autoStart")).toBool(false);
+    m_settings.backgroundReceiving = o.value(QStringLiteral("backgroundReceiving")).toBool(false);
+    m_settings.conflictPolicy = o.value(QStringLiteral("conflictPolicy")).toString(m_settings.conflictPolicy);
+    m_settings.preferredInterface = o.value(QStringLiteral("preferredInterface")).toString();
+    m_settings.discoveryViewMode = o.value(QStringLiteral("discoveryViewMode")).toString(m_settings.discoveryViewMode);
+    m_settings.listenPort = static_cast<quint16>(qBound(0, o.value(QStringLiteral("listenPort")).toInt(0), 65535));
+    return true;
+}
+
+QJsonObject ConfigStore::settingsToJson() const {
+    QJsonObject o;
+    o[QStringLiteral("schemaVersion")] = m_settings.schemaVersion;
+    o[QStringLiteral("onboardingCompleted")] = m_settings.onboardingCompleted;
+    o[QStringLiteral("deviceName")] = m_settings.deviceName;
+    o[QStringLiteral("avatarId")] = m_settings.avatarId;
+    o[QStringLiteral("receiveDir")] = m_settings.receiveDir;
+    o[QStringLiteral("discoverable")] = m_settings.discoverable;
+    o[QStringLiteral("hiddenTrustedOnly")] = m_settings.hiddenTrustedOnly;
+    o[QStringLiteral("requireRequestConfirm")] = m_settings.requireRequestConfirm;
+    o[QStringLiteral("requireTransferConfirm")] = m_settings.requireTransferConfirm;
+    o[QStringLiteral("animationsEnabled")] = m_settings.animationsEnabled;
+    o[QStringLiteral("animationPreset")] = m_settings.animationPreset;
+    o[QStringLiteral("animationIntensity")] = m_settings.animationIntensity;
+    o[QStringLiteral("reducedMotion")] = m_settings.reducedMotion;
+    o[QStringLiteral("multiMonitorAnimation")] = m_settings.multiMonitorAnimation;
+    o[QStringLiteral("accentColor")] = m_settings.accentColor;
+    o[QStringLiteral("themeMode")] = m_settings.themeMode;
+    o[QStringLiteral("notificationSounds")] = m_settings.notificationSounds;
+    o[QStringLiteral("respectDnd")] = m_settings.respectDnd;
+    o[QStringLiteral("respectFullscreen")] = m_settings.respectFullscreen;
+    o[QStringLiteral("maxConcurrentTransfers")] = m_settings.maxConcurrentTransfers;
+    o[QStringLiteral("bandwidthLimitKbps")] = m_settings.bandwidthLimitKbps;
+    o[QStringLiteral("historyRetentionDays")] = m_settings.historyRetentionDays;
+    o[QStringLiteral("autoStart")] = m_settings.autoStart;
+    o[QStringLiteral("backgroundReceiving")] = m_settings.backgroundReceiving;
+    o[QStringLiteral("conflictPolicy")] = m_settings.conflictPolicy;
+    o[QStringLiteral("preferredInterface")] = m_settings.preferredInterface;
+    o[QStringLiteral("discoveryViewMode")] = m_settings.discoveryViewMode;
+    o[QStringLiteral("listenPort")] = m_settings.listenPort;
+    return o;
+}
+
+bool ConfigStore::saveSettings(const AppSettings& s, QString* errorOut) {
+    m_settings = s;
+    m_settings.deviceName = m_settings.deviceName.trimmed().left(48);
+    if (m_settings.deviceName.isEmpty())
+        m_settings.deviceName = QStringLiteral("Linux Device");
+    m_settings.animationIntensity = qBound(0.25, m_settings.animationIntensity, 1.0);
+    const QString normPreset = m_settings.animationPreset.trimmed().toLower();
+    m_settings.animationPreset = (normPreset == QLatin1String("elegant") || normPreset == QLatin1String("cinematic"))
+        ? normPreset
+        : QStringLiteral("signature");
+    m_settings.maxConcurrentTransfers = qBound(1, m_settings.maxConcurrentTransfers, 4);
+    m_settings.bandwidthLimitKbps = qMax(0, m_settings.bandwidthLimitKbps);
+    m_settings.historyRetentionDays = qBound(1, m_settings.historyRetentionDays, 365);
+
+    const QString tmpPath = settingsPath() + QStringLiteral(".tmp");
+    QFile f(tmpPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (errorOut) *errorOut = QStringLiteral("Unable to write settings file");
+        return false;
+    }
+    const QByteArray bytes = QJsonDocument(settingsToJson()).toJson(QJsonDocument::Indented);
+    if (f.write(bytes) != bytes.size() || !f.flush()) {
+        f.close();
+        QFile::remove(tmpPath);
+        if (errorOut) *errorOut = QStringLiteral("Failed to flush settings file");
+        return false;
+    }
+    f.close();
+    ::chmod(QFile::encodeName(tmpPath).constData(), 0600);
+    if (::rename(QFile::encodeName(tmpPath).constData(), QFile::encodeName(settingsPath()).constData()) != 0) {
+        QFile::remove(tmpPath);
+        if (errorOut) *errorOut = QStringLiteral("Atomic rename failed for settings");
+        return false;
+    }
+    syncAutoStart(m_settings.autoStart);
+    return true;
+}
+
+bool ConfigStore::updateSettingFromJson(const QString& key, const QJsonValue& val, QString* errorOut) {
+    AppSettings next = m_settings;
+    if (key == QLatin1String("deviceName")) next.deviceName = val.toString();
+    else if (key == QLatin1String("avatarId")) next.avatarId = val.toString();
+    else if (key == QLatin1String("receiveDir")) next.receiveDir = val.toString();
+    else if (key == QLatin1String("discoverable")) next.discoverable = val.toBool();
+    else if (key == QLatin1String("hiddenTrustedOnly")) next.hiddenTrustedOnly = val.toBool();
+    else if (key == QLatin1String("onboardingCompleted")) next.onboardingCompleted = val.toBool();
+    else if (key == QLatin1String("requireRequestConfirm")) next.requireRequestConfirm = val.toBool();
+    else if (key == QLatin1String("requireTransferConfirm")) next.requireTransferConfirm = val.toBool();
+    else if (key == QLatin1String("animationsEnabled")) next.animationsEnabled = val.toBool();
+    else if (key == QLatin1String("animationPreset")) next.animationPreset = val.toString();
+    else if (key == QLatin1String("animationIntensity")) next.animationIntensity = val.toDouble(0.85);
+    else if (key == QLatin1String("reducedMotion")) next.reducedMotion = val.toBool();
+    else if (key == QLatin1String("multiMonitorAnimation")) next.multiMonitorAnimation = val.toBool();
+    else if (key == QLatin1String("accentColor")) next.accentColor = val.toString();
+    else if (key == QLatin1String("themeMode")) next.themeMode = val.toString();
+    else if (key == QLatin1String("notificationSounds")) next.notificationSounds = val.toBool();
+    else if (key == QLatin1String("respectDnd")) next.respectDnd = val.toBool();
+    else if (key == QLatin1String("respectFullscreen")) next.respectFullscreen = val.toBool();
+    else if (key == QLatin1String("maxConcurrentTransfers")) next.maxConcurrentTransfers = val.toInt(2);
+    else if (key == QLatin1String("bandwidthLimitKbps")) next.bandwidthLimitKbps = val.toInt(0);
+    else if (key == QLatin1String("historyRetentionDays")) next.historyRetentionDays = val.toInt(30);
+    else if (key == QLatin1String("autoStart")) next.autoStart = val.toBool();
+    else if (key == QLatin1String("backgroundReceiving")) next.backgroundReceiving = val.toBool();
+    else if (key == QLatin1String("conflictPolicy")) next.conflictPolicy = val.toString();
+    else if (key == QLatin1String("preferredInterface")) next.preferredInterface = val.toString();
+    else if (key == QLatin1String("discoveryViewMode")) next.discoveryViewMode = val.toString();
+    else {
+        if (errorOut) *errorOut = QStringLiteral("Unknown setting key: ") + key;
+        return false;
+    }
+    return saveSettings(next, errorOut);
+}
+
+bool ConfigStore::openDatabase(QString* errorOut) {
+    if (sqlite3_open(QFile::encodeName(dbPath()).constData(), &m_db) != SQLITE_OK) {
+        if (errorOut) *errorOut = QString::fromUtf8(sqlite3_errmsg(m_db));
+        return false;
+    }
+    ::chmod(QFile::encodeName(dbPath()).constData(), 0600);
+    sqlite3_exec(m_db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
+    return migrateDatabase(errorOut);
+}
+
+bool ConfigStore::migrateDatabase(QString* errorOut) {
+    int version = 0;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA user_version;", -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW)
+            version = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+    }
+
+    if (version < kCurrentDbVersion) {
+        const char* ddl = R"SQL(
+            CREATE TABLE IF NOT EXISTS trusted_peers (
+                device_id TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                avatar_id TEXT NOT NULL DEFAULT 'wave',
+                auto_accept INTEGER NOT NULL DEFAULT 0,
+                added_at INTEGER NOT NULL,
+                last_seen INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS transfer_history (
+                transfer_id TEXT PRIMARY KEY,
+                direction TEXT NOT NULL,
+                peer_id TEXT NOT NULL,
+                peer_name TEXT NOT NULL,
+                file_summary TEXT NOT NULL,
+                file_count INTEGER NOT NULL DEFAULT 1,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                transferred_bytes INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                sha256 TEXT NOT NULL DEFAULT '',
+                dest_path TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                finished_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_history_created ON transfer_history(created_at DESC);
+            PRAGMA user_version = 1;
+        )SQL";
+        char* errmsg = nullptr;
+        if (sqlite3_exec(m_db, ddl, nullptr, nullptr, &errmsg) != SQLITE_OK) {
+            if (errorOut) *errorOut = QString::fromUtf8(errmsg ? errmsg : "SQLite migration failed");
+            sqlite3_free(errmsg);
+            return false;
+        }
+    }
+    return true;
+}
+
+QList<TrustedPeer> ConfigStore::listTrustedPeers() const {
+    QList<TrustedPeer> out;
+    if (!m_db) return out;
+    sqlite3_stmt* st = nullptr;
+    const char* sql = "SELECT device_id, fingerprint, display_name, avatar_id, auto_accept, added_at, last_seen FROM trusted_peers ORDER BY last_seen DESC;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            TrustedPeer p;
+            p.deviceId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 0)));
+            p.fingerprint = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 1)));
+            p.displayName = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 2)));
+            p.avatarId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 3)));
+            p.autoAcceptTransfers = sqlite3_column_int(st, 4) != 0;
+            p.addedAt = sqlite3_column_int64(st, 5);
+            p.lastSeen = sqlite3_column_int64(st, 6);
+            out.append(p);
+        }
+        sqlite3_finalize(st);
+    }
+    return out;
+}
+
+bool ConfigStore::findTrustedById(const QString& deviceId, TrustedPeer* out) const {
+    if (!m_db || deviceId.isEmpty()) return false;
+    sqlite3_stmt* st = nullptr;
+    const char* sql = "SELECT device_id, fingerprint, display_name, avatar_id, auto_accept, added_at, last_seen FROM trusted_peers WHERE device_id = ?;";
+    bool found = false;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) == SQLITE_OK) {
+        const QByteArray idUtf = deviceId.toUtf8();
+        sqlite3_bind_text(st, 1, idUtf.constData(), idUtf.size(), SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            found = true;
+            if (out) {
+                out->deviceId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 0)));
+                out->fingerprint = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 1)));
+                out->displayName = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 2)));
+                out->avatarId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 3)));
+                out->autoAcceptTransfers = sqlite3_column_int(st, 4) != 0;
+                out->addedAt = sqlite3_column_int64(st, 5);
+                out->lastSeen = sqlite3_column_int64(st, 6);
+            }
+        }
+        sqlite3_finalize(st);
+    }
+    return found;
+}
+
+bool ConfigStore::isTrusted(const QString& deviceId, const QString& fingerprint) const {
+    TrustedPeer p;
+    if (!findTrustedById(deviceId, &p))
+        return false;
+    return p.fingerprint.compare(fingerprint, Qt::CaseInsensitive) == 0;
+}
+
+bool ConfigStore::upsertTrustedPeer(const TrustedPeer& peer) {
+    if (!m_db || peer.deviceId.isEmpty() || peer.fingerprint.size() != 64)
+        return false;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    sqlite3_stmt* st = nullptr;
+    const char* sql = R"SQL(
+        INSERT INTO trusted_peers(device_id, fingerprint, display_name, avatar_id, auto_accept, added_at, last_seen)
+        VALUES(?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(device_id) DO UPDATE SET
+            display_name = excluded.display_name,
+            avatar_id = excluded.avatar_id,
+            auto_accept = excluded.auto_accept,
+            last_seen = excluded.last_seen
+        WHERE trusted_peers.fingerprint = excluded.fingerprint;
+    )SQL";
+    // Note: WHERE fingerprint = excluded.fingerprint prevents silent TOFU overwrite of a pinned key!
+    if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(st, 1, peer.deviceId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, peer.fingerprint.toLower().toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, peer.displayName.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, peer.avatarId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 5, peer.autoAcceptTransfers ? 1 : 0);
+    sqlite3_bind_int64(st, 6, peer.addedAt > 0 ? peer.addedAt : now);
+    sqlite3_bind_int64(st, 7, peer.lastSeen > 0 ? peer.lastSeen : now);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    const int changed = sqlite3_changes(m_db);
+    sqlite3_finalize(st);
+    return ok && changed > 0;
+}
+
+bool ConfigStore::revokeTrustedPeer(const QString& deviceId) {
+    if (!m_db) return false;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM trusted_peers WHERE device_id = ?;", -1, &st, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(st, 1, deviceId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    const int changes = sqlite3_changes(m_db);
+    sqlite3_finalize(st);
+    return ok && changes > 0;
+}
+
+QList<HistoryEntry> ConfigStore::listHistory(int limit) const {
+    QList<HistoryEntry> out;
+    if (!m_db) return out;
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "SELECT transfer_id, direction, peer_id, peer_name, file_summary, file_count, total_bytes, "
+        "transferred_bytes, status, sha256, dest_path, error_message, created_at, finished_at "
+        "FROM transfer_history ORDER BY created_at DESC LIMIT ?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int(st, 1, qBound(1, limit, 500));
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            HistoryEntry h;
+            h.transferId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 0)));
+            h.direction = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 1)));
+            h.peerId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 2)));
+            h.peerName = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 3)));
+            h.fileSummary = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 4)));
+            h.fileCount = sqlite3_column_int(st, 5);
+            h.totalBytes = sqlite3_column_int64(st, 6);
+            h.transferredBytes = sqlite3_column_int64(st, 7);
+            h.status = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 8)));
+            h.sha256 = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 9)));
+            h.destPath = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 10)));
+            h.errorMessage = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 11)));
+            h.createdAt = sqlite3_column_int64(st, 12);
+            h.finishedAt = sqlite3_column_int64(st, 13);
+            out.append(h);
+        }
+        sqlite3_finalize(st);
+    }
+    return out;
+}
+
+bool ConfigStore::recordHistory(const HistoryEntry& e) {
+    if (!m_db || e.transferId.isEmpty()) return false;
+    sqlite3_stmt* st = nullptr;
+    const char* sql = R"SQL(
+        INSERT OR REPLACE INTO transfer_history(
+            transfer_id, direction, peer_id, peer_name, file_summary, file_count,
+            total_bytes, transferred_bytes, status, sha256, dest_path, error_message,
+            created_at, finished_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?);
+    )SQL";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(st, 1, e.transferId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, e.direction.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, e.peerId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, e.peerName.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, e.fileSummary.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 6, e.fileCount);
+    sqlite3_bind_int64(st, 7, e.totalBytes);
+    sqlite3_bind_int64(st, 8, e.transferredBytes);
+    sqlite3_bind_text(st, 9, e.status.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 10, e.sha256.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 11, e.destPath.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 12, e.errorMessage.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 13, e.createdAt);
+    sqlite3_bind_int64(st, 14, e.finishedAt);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    const int changed = sqlite3_changes(m_db);
+    sqlite3_finalize(st);
+    return ok && changed > 0;
+}
+
+bool ConfigStore::removeHistoryEntry(const QString& transferId) {
+    if (!m_db) return false;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM transfer_history WHERE transfer_id = ?;", -1, &st, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(st, 1, transferId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    const int changed = sqlite3_changes(m_db);
+    sqlite3_finalize(st);
+    return ok && changed > 0;
+}
+
+bool ConfigStore::clearHistory() {
+    if (!m_db) return false;
+    return sqlite3_exec(m_db, "DELETE FROM transfer_history;", nullptr, nullptr, nullptr) == SQLITE_OK;
+}
+
+void ConfigStore::pruneOldHistory() {
+    if (!m_db) return;
+    const qint64 cutoff = QDateTime::currentSecsSinceEpoch() - static_cast<qint64>(m_settings.historyRetentionDays) * 86400;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM transfer_history WHERE created_at < ?;", -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, cutoff);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+}
+
+bool ConfigStore::syncAutoStart(bool enable) {
+    // Only manage real user autostart when not in isolated ZENDROP_HOME test mode
+    if (!qEnvironmentVariable("ZENDROP_HOME").isEmpty())
+        return true;
+    const QString autostartDir = qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath() + QStringLiteral("/.config"))
+                                 + QStringLiteral("/autostart");
+    const QString desktopFile = autostartDir + QStringLiteral("/io.github.zendrop.ZenDrop.desktop");
+    if (!enable) {
+        if (QFile::exists(desktopFile))
+            return QFile::remove(desktopFile);
+        return true;
+    }
+    if (!QDir().mkpath(autostartDir))
+        return false;
+    QFile f(desktopFile);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    f.write("[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=ZenDrop\n"
+            "Comment=ZenDrop Nearby File Sharing (Background Receiver)\n"
+            "Exec=zendrop --background\n"
+            "Icon=zendrop\n"
+            "Terminal=false\n"
+            "X-GNOME-Autostart-enabled=true\n");
+    return true;
+}
+
+} // namespace zendrop
