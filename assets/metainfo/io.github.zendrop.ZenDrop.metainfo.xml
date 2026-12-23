@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.zendrop.ZenDrop</id>
+  <name>ZenDrop</name>
+  <summary>Share seamlessly across nearby Linux desktops over local TLS 1.3</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="io.github.zendrop">
+    <name>ZenDrop Project</name>
+  </developer>
+  <url type="homepage">https://github.com/zendrop-project/zendrop</url>
+  <description>
+    <p>
+      ZenDrop is a lightweight, native Linux nearby file-sharing application for
+      Hyprland/Wayland and XFCE/X11 desktops. It combines instant local mDNS and
+      LAN multicast discovery with mutually authenticated TLS 1.3 encrypted streaming,
+      end-to-end SHA-256 file verification, and an event-scoped GPU frosted-glass
+      water-ripple connection transition.
+    </p>
+    <ul>
+      <li>Zero cloud servers, accounts, analytics, or external telemetry</li>
+      <li>Mutually authenticated TLS 1.3 with ECDSA P-256 identity pinning and 6-digit SAS confirmation</li>
+      <li>Single top-center GPU refractive liquid-glass connection animation synchronized to 60–144 Hz displays</li>
+      <li>Safe streaming file and folder transfers with collision handling and Thunar context-menu integration</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.zendrop.ZenDrop.desktop</launchable>
+  <provides>
+    <binary>zendrop</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>FileTransfer</category>
+  </categories>
+  <keywords>
+    <keyword>share</keyword>
+    <keyword>nearby</keyword>
+    <keyword>transfer</keyword>
+    <keyword>files</keyword>
+    <keyword>lan</keyword>
+    <keyword>tls</keyword>
+    <keyword>wayland</keyword>
+    <keyword>xfce</keyword>
+    <keyword>zendrop</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-24">
+      <description>
+        <p>Initial production release of ZenDrop v1.0.0 for Linux desktops.</p>
+      </description>
+    </release>
+  </releases>
+</component>

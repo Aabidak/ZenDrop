@@ -1,10 +1,17 @@
 #include "SingleInstance.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace zendrop {
@@ -15,6 +22,12 @@ SingleInstance::~SingleInstance() {
     if (m_server) {
         m_server->close();
         QLocalServer::removeServer(socketName());
+        m_server = nullptr;
+    }
+    if (m_lockFd >= 0) {
+        ::flock(m_lockFd, LOCK_UN);
+        ::close(m_lockFd);
+        m_lockFd = -1;
     }
 }
 
@@ -27,21 +40,49 @@ QString SingleInstance::socketName() {
     return QStringLiteral("zendrop-%1").arg(::getuid());
 }
 
+QString SingleInstance::lockFilePath() {
+    QString base = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (base.isEmpty() || !QDir(base).exists())
+        base = QDir::tempPath();
+    return base + QLatin1Char('/') + socketName() + QStringLiteral(".lock");
+}
+
 bool SingleInstance::sendCommand(const QJsonObject& cmd, QJsonObject* responseOut, int timeoutMs) {
     QLocalSocket sock;
     sock.connectToServer(socketName());
-    if (!sock.waitForConnected(timeoutMs))
+    QElapsedTimer t;
+    t.start();
+    while (sock.state() == QLocalSocket::ConnectingState && t.elapsed() < timeoutMs) {
+        if (QCoreApplication::instance())
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (sock.waitForConnected(15))
+            break;
+    }
+    if (sock.state() != QLocalSocket::ConnectedState)
         return false;
 
     QByteArray wire = QJsonDocument(cmd).toJson(QJsonDocument::Compact);
     wire.append('\n');
     sock.write(wire);
     sock.flush();
-    if (!sock.waitForBytesWritten(timeoutMs))
-        return false;
+    while (sock.bytesToWrite() > 0 && t.elapsed() < timeoutMs) {
+        if (QCoreApplication::instance())
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        sock.waitForBytesWritten(15);
+    }
 
-    if (sock.waitForReadyRead(timeoutMs)) {
-        const QJsonDocument doc = QJsonDocument::fromJson(sock.readAll());
+    QByteArray replyBuf;
+    while (!replyBuf.contains('\n') && t.elapsed() < timeoutMs) {
+        if (QCoreApplication::instance())
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (sock.bytesAvailable() > 0 || sock.waitForReadyRead(15))
+            replyBuf.append(sock.readAll());
+        if (sock.state() != QLocalSocket::ConnectedState && sock.bytesAvailable() == 0)
+            break;
+    }
+
+    if (!replyBuf.trimmed().isEmpty()) {
+        const QJsonDocument doc = QJsonDocument::fromJson(replyBuf.trimmed());
         if (responseOut && doc.isObject())
             *responseOut = doc.object();
     }
@@ -50,18 +91,41 @@ bool SingleInstance::sendCommand(const QJsonObject& cmd, QJsonObject* responseOu
 }
 
 bool SingleInstance::startListening(QString* errorOut) {
-    // Probe if an active instance already owns the socket
-    QJsonObject probeResp;
-    if (sendCommand(QJsonObject{{QStringLiteral("action"), QStringLiteral("ping")}}, &probeResp, 200)) {
+    if (m_server && m_server->isListening())
+        return true;
+
+    // Atomic kernel flock prevents race conditions and protects live sockets from accidental unlink!
+    const QByteArray rawLock = QFile::encodeName(lockFilePath());
+    const int fd = ::open(rawLock.constData(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        if (errorOut) *errorOut = QStringLiteral("Cannot open single-instance lock file");
+        return false;
+    }
+    ::fchmod(fd, 0600);
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || st.st_uid != ::getuid()) {
+        ::close(fd);
+        if (errorOut) *errorOut = QStringLiteral("Single-instance lock file ownership mismatch");
+        return false;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        ::close(fd);
         if (errorOut) *errorOut = QStringLiteral("Another ZenDrop instance is already running");
         return false;
     }
+    m_lockFd = fd;
 
+    // Lock is exclusively ours -> any existing socket file is guaranteed stale
     QLocalServer::removeServer(socketName());
     m_server = new QLocalServer(this);
     m_server->setSocketOptions(QLocalServer::UserAccessOption);
     if (!m_server->listen(socketName())) {
         if (errorOut) *errorOut = m_server->errorString();
+        m_server->deleteLater();
+        m_server = nullptr;
+        ::flock(m_lockFd, LOCK_UN);
+        ::close(m_lockFd);
+        m_lockFd = -1;
         return false;
     }
     connect(m_server, &QLocalServer::newConnection, this, &SingleInstance::onNewConnection);
@@ -69,8 +133,10 @@ bool SingleInstance::startListening(QString* errorOut) {
 }
 
 void SingleInstance::onNewConnection() {
-    while (QLocalSocket* client = m_server->nextPendingConnection()) {
-        connect(client, &QLocalSocket::readyRead, this, [this, client]() {
+    while (m_server && m_server->hasPendingConnections()) {
+        QLocalSocket* client = m_server->nextPendingConnection();
+        if (!client) continue;
+        auto handleData = [this, client]() {
             const QByteArray raw = client->readAll().trimmed();
             if (raw.isEmpty()) return;
             const QJsonDocument doc = QJsonDocument::fromJson(raw);
@@ -98,8 +164,11 @@ void SingleInstance::onNewConnection() {
             client->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + "\n");
             client->flush();
             client->disconnectFromServer();
-        });
+        };
+        connect(client, &QLocalSocket::readyRead, this, handleData);
         connect(client, &QLocalSocket::disconnected, client, &QLocalSocket::deleteLater);
+        if (client->bytesAvailable() > 0)
+            handleData();
     }
 }
 

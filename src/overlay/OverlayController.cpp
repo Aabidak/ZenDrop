@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <unistd.h>
 
 namespace zendrop {
 
@@ -18,10 +19,18 @@ OverlayController::OverlayController(QQmlEngine* engine,
                                      CaelestiaThemeAdapter* caelestia,
                                      const RuntimeEnvironment& env,
                                      QObject* parent)
-    : QObject(parent), m_engine(engine), m_config(config), m_caelestia(caelestia), m_env(env) {
-    if (m_engine) {
-        m_snapshotProvider = new ScreenSnapshotProvider();
-        m_engine->addImageProvider(QStringLiteral("zendrop-backdrop"), m_snapshotProvider);
+    : QObject(parent), m_config(config), m_caelestia(caelestia), m_env(env) {
+    attachQmlEngine(engine);
+
+    if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
+        connect(app, &QGuiApplication::screenAdded, this, [this](QScreen*) {
+            if (!m_waveWindows.isEmpty())
+                destroyWaveWindowsNow();
+        });
+        connect(app, &QGuiApplication::screenRemoved, this, [this](QScreen*) {
+            if (!m_waveWindows.isEmpty())
+                destroyWaveWindowsNow();
+        });
     }
 }
 
@@ -30,9 +39,21 @@ OverlayController::~OverlayController() {
     destroyAllWindowsNow();
 }
 
+void OverlayController::attachQmlEngine(QQmlEngine* engine) {
+    if (!engine || m_engine == engine)
+        return;
+    m_engine = engine;
+    m_snapshotProvider = new ScreenSnapshotProvider();
+    m_engine->addImageProvider(QStringLiteral("zendrop-backdrop"), m_snapshotProvider);
+}
+
 bool OverlayController::checkGateAllowsOverlay(bool isIncomingRequest, QString* reasonOut) {
     const AppSettings cfg = m_config->settings();
 
+    if (!cfg.zendropEnabled) {
+        if (reasonOut) *reasonOut = QStringLiteral("ZenDrop disabled");
+        return false;
+    }
     if (!cfg.animationsEnabled) {
         if (reasonOut) *reasonOut = QStringLiteral("Animations disabled in settings");
         return false;
@@ -66,11 +87,63 @@ QList<QScreen*> OverlayController::targetScreens() const {
     return {active};
 }
 
+void OverlayController::startWindowChangeSafetyWatch() {
+    stopWindowChangeSafetyWatch();
+    const QString sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    if (sig.isEmpty())
+        return;
+    QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (xdg.isEmpty())
+        xdg = QStringLiteral("/run/user/%1").arg(::getuid());
+    const QString sockPath = QStringLiteral("%1/hypr/%2/.socket2.sock").arg(xdg, sig);
+
+    m_hyprEventBuf.clear();
+    m_hyprEventSocket = new QLocalSocket(this);
+    connect(m_hyprEventSocket, &QLocalSocket::readyRead, this, [this]() {
+        if (!m_hyprEventSocket || m_waveWindows.isEmpty())
+            return;
+        m_hyprEventBuf.append(m_hyprEventSocket->readAll());
+        while (true) {
+            const int nl = m_hyprEventBuf.indexOf('\n');
+            if (nl < 0)
+                break;
+            const QByteArray line = m_hyprEventBuf.left(nl).trimmed();
+            m_hyprEventBuf.remove(0, nl + 1);
+            if (line.startsWith("workspace>>") ||
+                line.startsWith("openwindow>>") ||
+                line.startsWith("closewindow>>") ||
+                line.startsWith("movewindow>>") ||
+                line.startsWith("fullscreen>>") ||
+                line.startsWith("monitoradded>>") ||
+                line.startsWith("monitorremoved>>")) {
+                // Underlying desktop layout changed during frozen snapshot -> immediately dismiss frozen wave!
+                destroyWaveWindowsNow();
+                return;
+            }
+        }
+    });
+    m_hyprEventSocket->connectToServer(sockPath, QIODevice::ReadOnly);
+}
+
+void OverlayController::stopWindowChangeSafetyWatch() {
+    if (m_hyprEventSocket) {
+        m_hyprEventSocket->disconnect(this);
+        m_hyprEventSocket->abort();
+        m_hyprEventSocket->deleteLater();
+        m_hyprEventSocket = nullptr;
+    }
+    m_hyprEventBuf.clear();
+}
+
 bool OverlayController::showIncomingRequest(const QString& sessionId,
                                             const QString& senderName,
-                                            const QString& /*avatarId*/,
+                                            const QString& shortFingerprint,
+                                            const QString& authStatusText,
                                             const QString& sasCode,
                                             bool verified,
+                                            int fileCount,
+                                            const QString& totalSizeText,
+                                            const QStringList& filePreviewNames,
                                             const QString& description) {
     QString suppress;
     if (!checkGateAllowsOverlay(true, &suppress)) {
@@ -90,8 +163,13 @@ bool OverlayController::showIncomingRequest(const QString& sessionId,
     spec.sessionId = sessionId;
     spec.title = senderName;
     spec.subtitle = description;
+    spec.shortFingerprint = shortFingerprint;
+    spec.authStatusText = authStatusText;
     spec.sasCode = sasCode;
     spec.verified = verified;
+    spec.fileCount = fileCount;
+    spec.totalSizeText = totalSizeText;
+    spec.filePreviewNames = filePreviewNames;
     spec.interactive = true;
     return enqueueOrLaunchWave(spec);
 }
@@ -109,7 +187,8 @@ bool OverlayController::showConnectionConfirmed(const QString& peerName) {
     spec.valid = true;
     spec.mode = 1;
     spec.title = QStringLiteral("Connected to ") + peerName;
-    spec.subtitle = QStringLiteral("Encrypted TLS 1.3 session verified");
+    spec.subtitle = QStringLiteral("Mutually authenticated TLS 1.3 session established");
+    spec.authStatusText = QStringLiteral("Authenticated");
     spec.verified = true;
     spec.interactive = false;
     return enqueueOrLaunchWave(spec);
@@ -127,8 +206,9 @@ bool OverlayController::showTransferComplete(const QString& summary) {
     QueuedWaveSpec spec;
     spec.valid = true;
     spec.mode = 2;
-    spec.title = QStringLiteral("Transfer verified");
+    spec.title = QStringLiteral("Transfer Verified");
     spec.subtitle = summary;
+    spec.authStatusText = QStringLiteral("SHA-256");
     spec.verified = true;
     spec.interactive = false;
     return enqueueOrLaunchWave(spec);
@@ -150,19 +230,30 @@ bool OverlayController::showPreviewWave(int mode, int freezeAtMs) {
     spec.freezeAtMs = freezeAtMs;
     if (spec.mode == 0) {
         spec.sessionId = QStringLiteral("preview");
-        spec.title = QStringLiteral("Kali-XFCE-Studio");
-        spec.subtitle = QStringLiteral("Verified nearby Linux workstation wants to connect.");
+        spec.title = QStringLiteral("Studio-Workstation");
+        spec.subtitle = QStringLiteral("3 files · 18.4 MiB — Wants to share over TLS 1.3");
+        spec.shortFingerprint = QStringLiteral("A84F-9C21-7E03-D51B");
+        spec.authStatusText = QStringLiteral("Trusted");
         spec.sasCode = QStringLiteral("482 915");
         spec.verified = true;
+        spec.fileCount = 3;
+        spec.totalSizeText = QStringLiteral("18.4 MiB");
+        spec.filePreviewNames = QStringList{
+            QStringLiteral("architecture-diagram.svg"),
+            QStringLiteral("telemetry-benchmark.csv"),
+            QStringLiteral("release-notes-v1.0.md")
+        };
         spec.interactive = true;
     } else if (spec.mode == 1) {
-        spec.title = QStringLiteral("Connected to Kali-XFCE-Studio");
-        spec.subtitle = QStringLiteral("Encrypted TLS 1.3 session verified");
+        spec.title = QStringLiteral("Connected to Studio-Workstation");
+        spec.subtitle = QStringLiteral("Mutually authenticated TLS 1.3 session established");
+        spec.authStatusText = QStringLiteral("Authenticated");
         spec.verified = true;
         spec.interactive = false;
     } else {
-        spec.title = QStringLiteral("Transfer verified");
-        spec.subtitle = QStringLiteral("SHA-256 integrity confirmed");
+        spec.title = QStringLiteral("Transfer Verified");
+        spec.subtitle = QStringLiteral("3 files (18.4 MiB) — SHA-256 integrity confirmed");
+        spec.authStatusText = QStringLiteral("SHA-256");
         spec.verified = true;
         spec.interactive = false;
     }
@@ -193,7 +284,10 @@ bool OverlayController::enqueueOrLaunchWave(const QueuedWaveSpec& spec) {
 
 bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     destroyAllWindowsNow();
-    if (!m_engine) return false;
+    if (!m_engine) {
+        emit fallbackNoticeNeeded(spec.title, spec.subtitle);
+        return false;
+    }
 
     const AppSettings cfg = m_config->settings();
     const bool useCaelestia = m_caelestia && m_caelestia->available() &&
@@ -207,9 +301,9 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     const QColor secondaryCol = useCaelestia ? m_caelestia->tertiary()
                                              : (isDark ? primaryCol.lighter(132) : primaryCol.darker(118));
     const QColor cardBg = useCaelestia ? m_caelestia->surfaceContainer()
-                                       : (isDark ? QColor(QStringLiteral("#151d23")) : QColor(QStringLiteral("#ffffff")));
+                                       : (isDark ? QColor(QStringLiteral("#101923")) : QColor(QStringLiteral("#ffffff")));
     const QColor cardText = useCaelestia ? m_caelestia->onSurface()
-                                         : (isDark ? QColor(QStringLiteral("#eef4f6")) : QColor(QStringLiteral("#101b22")));
+                                         : (isDark ? QColor(QStringLiteral("#eef5fa")) : QColor(QStringLiteral("#0d1824")));
 
     QQmlComponent waveComp(m_engine, QUrl(QStringLiteral("qrc:/qml/FluidOverlay.qml")));
     QQmlComponent cardComp(m_engine, QUrl(QStringLiteral("qrc:/qml/OverlayCard.qml")));
@@ -241,6 +335,8 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     m_activeMode = spec.mode;
     m_activePresetName = presetName;
     m_activeCaptureMs = 0.0;
+    m_activeFirstFrameMs = 0.0;
+    m_firstFrameRecorded = false;
     m_activeRefreshHz = screens.first()->refreshRate() > 10.0 ? screens.first()->refreshRate() : 60.0;
     m_wavePhaseActive = !cfg.reducedMotion && (spec.freezeAtMs < 0);
     m_recordedWaveMs = 0.0;
@@ -258,6 +354,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
         ++m_snapshotEpoch;
 
     const QList<QScreen*> allScreens = QGuiApplication::screens();
+    bool anyFrozenSnapshot = false;
 
     for (int i = 0; i < screens.size(); ++i) {
         QScreen* scr = screens[i];
@@ -273,6 +370,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
                 if (snap.ok) {
                     m_snapshotProvider->storeForScreen(i, snap.image);
                     snap.image = QImage();
+                    anyFrozenSnapshot = true;
                 }
                 if (isPrimary)
                     m_activeCaptureMs = snap.captureMs;
@@ -281,9 +379,11 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
             auto* waveWin = qobject_cast<QQuickWindow*>(waveComp.create());
             if (!waveWin) continue;
 
+            const bool interceptForSafety = snap.ok && (spec.freezeAtMs < 0);
+
             bool configured = false;
             if (m_env.displayServer == QLatin1String("wayland") && WaylandOverlayAdapter::isAvailable()) {
-                configured = WaylandOverlayAdapter::configureFullDisplayWaveSurface(waveWin, scr);
+                configured = WaylandOverlayAdapter::configureFullDisplayWaveSurface(waveWin, scr, interceptForSafety);
                 if (configured) {
                     adapterName = QStringLiteral("wayland-layer-shell");
                     blurMode = snap.ok
@@ -291,7 +391,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
                         : QStringLiteral("meniscus-fallback");
                 }
             } else if (m_env.displayServer == QLatin1String("x11") && X11OverlayAdapter::isComposited()) {
-                configured = X11OverlayAdapter::configureFullDisplayWaveWindow(waveWin, scr);
+                configured = X11OverlayAdapter::configureFullDisplayWaveWindow(waveWin, scr, interceptForSafety);
                 if (configured) {
                     adapterName = QStringLiteral("x11-composited");
                     blurMode = snap.ok
@@ -307,8 +407,14 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
                 m_lastMetrics = OverlayMetrics{};
                 m_lastMetrics.adapterUsed = QStringLiteral("notification-fallback");
                 m_lastMetrics.blurMode = QStringLiteral("none");
+                emit overlayFinished(m_lastMetrics);
                 return false;
             }
+
+            connect(scr, &QScreen::geometryChanged, waveWin, [this](const QRect&) {
+                if (!m_waveWindows.isEmpty())
+                    destroyWaveWindowsNow();
+            });
 
             waveWin->setProperty("waveMode", spec.mode);
             waveWin->setProperty("screenIndex", i);
@@ -318,6 +424,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
             waveWin->setProperty("intensity", cfg.animationIntensity);
             waveWin->setProperty("totalDurationSec", totalWaveSec);
             waveWin->setProperty("freezeAtSec", spec.freezeAtMs >= 0 ? (static_cast<double>(spec.freezeAtMs) / 1000.0) : -1.0);
+            waveWin->setProperty("glassAccent", primaryCol);
 
             if (isPrimary) {
                 if (profileRhi) {
@@ -336,6 +443,10 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
                     }, Qt::DirectConnection);
                 }
                 connect(waveWin, &QQuickWindow::frameSwapped, this, [this]() {
+                    if (!m_firstFrameRecorded) {
+                        m_firstFrameRecorded = true;
+                        m_activeFirstFrameMs = static_cast<double>(m_totalClock.nsecsElapsed()) / 1e6;
+                    }
                     if (!m_wavePhaseActive) return;
                     if (m_frameClock.isValid())
                         m_frameTimes.append(static_cast<double>(m_frameClock.nsecsElapsed()) / 1e6);
@@ -347,11 +458,14 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
             m_waveWindows.append(waveWin);
             waveWin->show();
 
-            if (adapterName == QLatin1String("x11-composited")) {
+            if (adapterName == QLatin1String("x11-composited") && !interceptForSafety) {
                 X11OverlayAdapter::makeFullClickThrough(waveWin);
             }
         }
     }
+
+    if (anyFrozenSnapshot && spec.freezeAtMs < 0)
+        startWindowChangeSafetyWatch();
 
     // 2. Spawn compact top-right undistorted arrival card window on primary target screen
     QScreen* primaryScr = screens.first();
@@ -361,8 +475,13 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
         m_cardWindow->setProperty("sessionId", spec.sessionId);
         m_cardWindow->setProperty("headline", spec.title);
         m_cardWindow->setProperty("detailText", spec.subtitle);
+        m_cardWindow->setProperty("shortFingerprint", spec.shortFingerprint);
+        m_cardWindow->setProperty("authStatusText", spec.authStatusText);
         m_cardWindow->setProperty("sasCode", spec.sasCode);
         m_cardWindow->setProperty("peerVerified", spec.verified);
+        m_cardWindow->setProperty("fileCount", spec.fileCount);
+        m_cardWindow->setProperty("totalSizeText", spec.totalSizeText);
+        m_cardWindow->setProperty("filePreviewNames", spec.filePreviewNames);
         m_cardWindow->setProperty("interactiveCard", spec.interactive);
         m_cardWindow->setProperty("reducedMotion", cfg.reducedMotion);
         m_cardWindow->setProperty("totalDurationSec", totalWaveSec);
@@ -396,6 +515,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
             m_lastMetrics = OverlayMetrics{};
             m_lastMetrics.adapterUsed = QStringLiteral("notification-fallback");
             m_lastMetrics.blurMode = QStringLiteral("none");
+            emit overlayFinished(m_lastMetrics);
             return false;
         }
 
@@ -415,8 +535,12 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
 void OverlayController::onOverlayWaveCompleted() {
     m_wavePhaseActive = false;
     m_recordedWaveMs = static_cast<double>(m_totalClock.elapsed());
-    // Immediately wipe temporary snapshot RAM & release full-screen GPU textures (Requirement 11)!
+    // Immediately wipe temporary snapshot RAM & release full-screen GPU textures!
     destroyWaveWindowsNow();
+    // If card reveal had not started yet (e.g. user clicked early to dismiss frozen snapshot), reveal card now!
+    if (m_cardWindow && m_cardWindow->property("revealProgress").toDouble() < 0.05) {
+        m_cardWindow->setProperty("revealProgress", 1.0);
+    }
 }
 
 void OverlayController::onCardFinished() {
@@ -424,6 +548,7 @@ void OverlayController::onCardFinished() {
     m.presetUsed = m_activePresetName;
     m.displayRefreshHz = m_activeRefreshHz;
     m.captureMs = m_activeCaptureMs;
+    m.firstFrameLatencyMs = m_activeFirstFrameMs;
     m.adapterUsed = m_activeAdapterName;
     m.blurMode = m_activeBlurMode;
     m.durationMs = static_cast<double>(m_totalClock.elapsed());
@@ -495,6 +620,7 @@ void OverlayController::dismissActive(bool gracefulFade) {
 
 void OverlayController::destroyWaveWindowsNow() {
     m_wavePhaseActive = false;
+    stopWindowChangeSafetyWatch();
     if (m_snapshotProvider)
         m_snapshotProvider->clearAndWipeAll();
     for (QQuickWindow* w : std::as_const(m_waveWindows)) {

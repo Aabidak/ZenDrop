@@ -15,6 +15,7 @@ public:
     ~SingleInstance() override;
 
     static QString socketName();
+    static QString lockFilePath();
     static bool sendCommand(const QJsonObject& cmd, QJsonObject* responseOut = nullptr, int timeoutMs = 800);
 
     bool startListening(QString* errorOut = nullptr);
@@ -28,6 +29,7 @@ private slots:
     void onNewConnection();
 
 private:
+    int m_lockFd = -1;
     QLocalServer* m_server = nullptr;
     std::function<QJsonObject()> m_statusProvider;
 };

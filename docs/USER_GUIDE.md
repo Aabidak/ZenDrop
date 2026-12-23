@@ -13,24 +13,27 @@ On first launch, ZenDrop creates a local ECDSA P-256 cryptographic identity (`~/
 1. Open ZenDrop on both Linux computers on the same local network and enable **Receive Files** on the target computer.
 2. Switch freely between the **Animated Radar** view and the **Compact Accessible List** view in the top-right header.
 3. Click a discovered device (or use **Connect via Local IP** / **QR Pairing Code** if guest Wi-Fi blocks multicast).
-4. **Signature Four-Stage Fluid Arrival:**
-   - The receiver's display gently softens (**Stage A**), gathers diffuse light at the left edge (**Stage B**), sweeps a broad organic liquid-light wave across the screen (**Stage C**), and reveals the **Incoming Request** card in the top-right corner (**Stage D**) with the 6-digit TLS 1.3 **Security Code**.
-   - Outside the compact request card, your entire desktop remains 100% click-through and never steals keyboard focus from active typing.
+4. **Signature Frosted Liquid-Glass & Water-Ripple Arrival (`Signature 2.05s`):**
+   - **0–400 ms (Frosted Glass Formation):** When an authenticated TLS 1.3 connection request arrives, the receiver's display gradually softens into translucent frosted liquid glass while underlying window shapes remain legible.
+   - **400–1,700 ms (Solitary Top-Center Water Ripple):** Exactly one radial refractive wavefront spreads outward from the top-center `(0.50, 0.00)` of the display, gently bending the frosted desktop pixels across the screen and past both bottom corners.
+   - **1,700–2,050 ms (Clarity Restoration & Request Card):** The frosted glass smoothly dissolves back to crystal-clear live desktop clarity and reveals the undistorted **Incoming Request** card with the sender's name, sanitized file-list preview, total transfer size, and 6-digit TLS 1.3 **Security Code**.
+   - **Click & Window-Change Safety:** Clicking or scrolling anywhere on the desktop during the 2-second frozen-snapshot transition — or switching windows, workspaces, or monitors — immediately dismisses the visual wave and keeps your desktop responsive without stealing keyboard focus.
 5. Once accepted and mutually authenticated over TLS 1.3, **both** computers display the confirmed-connection fluid wave and enter the **Send & Session** view.
 
 ## 3. Sending, Requesting & Receiving Files
 
 - **Drag & Drop or Native Pickers:** Drop any files or entire folders into **Send & Session**, or click **+ Files** / **+ Folder**.
-- **Thunar Right-Click Integration:** Right-click any single file, multiple files, or folders in Thunar and select **Send Nearby with ZenDrop**.
+- **Thunar Right-Click Integration:** Right-click any single file, multiple files, or folders in Thunar and select **Send Nearby with ZenDrop** (`zendrop send -- %F` safely handles spaces, Unicode, quotes, and leading-dash filenames).
 - **Bidirectional Sharing & Polite File Requests:** Either connected user can send files or click **Request Files** (which displays a polite banner/notification asking the peer to choose local files — never exposing remote folders).
 - **Conflict Protection:** When receiving a file whose name already exists, choose **Keep both** (default, e.g. `report (1).pdf`), **Skip**, or **Replace**.
 - **Integrity & Resume:** Every byte is encrypted with TLS 1.3 and verified with streaming SHA-256 before moving out of `.zendrop-tmp/` into your Received folder. Interrupted large transfers automatically verify existing partial `.part` hashes on resume.
 
-## 4. Background Receiving vs. Closed States
+## 4. Operating States (`ZenDrop On / Off` & Background Receiving)
 
-ZenDrop clearly distinguishes four operating states in **Settings & Privacy**:
+ZenDrop clearly distinguishes five operating states in **Settings & Privacy** and the System Tray:
 
-1. **Completely Closed (Default when Background Receiving is Off):** Closing the ZenDrop window terminates the process completely (`0` background listeners, `0` RAM). A terminated app cannot receive requests.
-2. **Background Receiving Active (Opt-In):** Closing the window hides ZenDrop to the system tray so trusted or nearby colleagues can still request connections. Use **Tray -> Quit ZenDrop** to exit completely.
-3. **Discoverable:** Actively advertises `_zendrop._tcp` on your local network.
-4. **Hidden (Trusted Devices Only):** Stops advertising discovery beacons while still accepting direct connections from previously pinned trusted devices.
+1. **ZenDrop Disabled (`ZenDrop Off`):** Immediately stops all discovery, unbinds the TCP/TLS listener (`0` open network sockets), and drops all active sessions.
+2. **Completely Closed (Default when Background Receiving is Off):** Closing the ZenDrop window terminates the process completely (`0` resident processes, `0` RAM).
+3. **Background Receiving Active (Opt-In):** Closing the window hides ZenDrop to the lightweight system tray (`~22.9 MiB` PSS, `0.0%` idle CPU) so nearby or trusted devices can still request connections. Use **Tray -> Quit ZenDrop** to exit completely.
+4. **Discoverable (`Everyone Nearby`):** Actively advertises `_zendrop._tcp` on your local network.
+5. **Contacts / Hidden (`Trusted Devices Only`):** Stops advertising public discovery beacons while still accepting direct TLS 1.3 connections from pinned trusted devices (when **Allow incoming requests** is enabled).

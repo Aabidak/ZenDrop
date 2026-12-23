@@ -8,7 +8,7 @@ Item {
     required property var theme
 
     readonly property var cfg: App.settings
-    readonly property var accentSwatches: ["#2ed8a3", "#38bdf8", "#818cf8", "#f472b6", "#fb923c", "#4ade80"]
+    readonly property var accentSwatches: ["#38bdf8", "#0ea5e9", "#2ed8a3", "#818cf8", "#67e8f9", "#34d399"]
     readonly property var themeModes: [
         { id: "system", label: "System" },
         { id: "dark", label: "Dark" },
@@ -18,7 +18,7 @@ Item {
 
     FolderDialog {
         id: receiveDirDialog
-        title: "Choose Received Files Folder"
+        title: "Choose Receive Folder"
         onAccepted: {
             const p = selectedFolder.toString().replace(/^file:\/\//, "")
             if (p.length > 0) App.setSetting("receiveDir", decodeURIComponent(p))
@@ -43,20 +43,20 @@ Item {
                 Layout.rightMargin: 24
                 spacing: 2
                 Text {
-                    text: "Settings & Privacy"
+                    text: "Settings"
                     font.pixelSize: 22
                     font.weight: Font.DemiBold
                     color: theme.textPrimary
                 }
                 Text {
-                    text: "Environment: " + (App.envInfo.distroPretty || "Linux") + " · " + (App.envInfo.desktopEnvironment || "") +
+                    text: (App.envInfo.distroPretty || "Linux") + " · " + (App.envInfo.desktopEnvironment || "") +
                           " (" + (App.envInfo.displayServer || "") + ") · Overlay: " + (App.envInfo.overlayMode || "")
                     font.pixelSize: 12
                     color: theme.textSecondary
                 }
             }
 
-            // 1. Identity & Discoverability
+            // 1. General, Visibility & Privacy
             Rectangle {
                 Layout.fillWidth: true
                 Layout.leftMargin: 24
@@ -73,12 +73,25 @@ Item {
                     anchors.margins: 16
                     spacing: 12
 
-                    Text { text: "Device Identity & Privacy"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+                    Text { text: "General & Privacy"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text { text: "ZenDrop On"; font.pixelSize: 13; font.weight: Font.Medium; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Turning ZenDrop off stops network discovery, closes the TLS listener, and halts incoming requests."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        }
+                        ZenSwitch { theme: root.theme; checked: cfg.zendropEnabled !== false; onToggled: function(v) { App.setSetting("zendropEnabled", v) } }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: theme.borderSubtle }
 
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        Text { text: "Display name"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
+                        Text { text: "Device display name"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         TextField {
                             id: devNameField
                             Layout.fillWidth: true
@@ -94,7 +107,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        Text { text: "Received folder"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
+                        Text { text: "Receive folder"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         Text { text: cfg.receiveDir || ""; font.family: "monospace"; font.pixelSize: 11; color: theme.textSecondary; elide: Text.ElideMiddle; Layout.fillWidth: true }
                         Button {
                             text: "Change"
@@ -110,8 +123,8 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
-                            Text { text: "Discoverable on local network"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
-                            Text { text: "Advertise over mDNS (_zendrop._tcp) and local LAN multicast."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                            Text { text: "Nearby device visibility"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Advertise this device on your local network over mDNS (_zendrop._tcp) and LAN multicast."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         }
                         ZenSwitch { theme: root.theme; checked: Boolean(cfg.discoverable); onToggled: function(v) { App.setSetting("discoverable", v) } }
                     }
@@ -121,8 +134,19 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
-                            Text { text: "Hidden (trusted devices only)"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
-                            Text { text: "Stop broadcasting discovery beacons while still accepting connections from pinned trusted devices."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                            Text { text: "Allow incoming requests"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Accept incoming connection and file-sharing requests from nearby devices."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        }
+                        ZenSwitch { theme: root.theme; checked: cfg.allowIncomingRequests !== false; onToggled: function(v) { App.setSetting("allowIncomingRequests", v) } }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text { text: "Trusted devices only (hidden mode)"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Hide public discovery beacons while allowing connections from pinned trusted devices."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         }
                         ZenSwitch { theme: root.theme; checked: Boolean(cfg.hiddenTrustedOnly); onToggled: function(v) { App.setSetting("hiddenTrustedOnly", v) } }
                     }
@@ -132,33 +156,11 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
-                            Text { text: "Always require incoming connection confirmation"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
-                            Text { text: "Never accept unknown devices silently."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        }
-                        ZenSwitch { theme: root.theme; checked: Boolean(cfg.requireRequestConfirm); onToggled: function(v) { App.setSetting("requireRequestConfirm", v) } }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-                            Text { text: "Always confirm incoming file transfers"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
-                            Text { text: "Prompt with file names, sizes, and conflict action before writing data."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        }
-                        ZenSwitch { theme: root.theme; checked: Boolean(cfg.requireTransferConfirm); onToggled: function(v) { App.setSetting("requireTransferConfirm", v) } }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-                            Text { text: "Background receiving (keep alive in tray when closed)"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Background receiving"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
                             Text {
                                 text: Boolean(cfg.backgroundReceiving)
-                                      ? "Active: closing the window keeps ZenDrop listening in the system tray. Fully quitting stops receiving."
-                                      : "Off (default): closing the window completely terminates ZenDrop and stops listening."
+                                      ? "Closing the window keeps ZenDrop listening quietly in the system tray."
+                                      : "Closing the window quits ZenDrop completely and stops listening."
                                 font.pixelSize: 11
                                 color: theme.textSecondary
                                 wrapMode: Text.WordWrap
@@ -173,15 +175,15 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
-                            Text { text: "Start ZenDrop automatically at login"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
-                            Text { text: "Manages ~/.config/autostart/io.github.zendrop.ZenDrop.desktop."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                            Text { text: "Launch at login"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Creates a standard XDG autostart entry in ~/.config/autostart/."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         }
                         ZenSwitch { theme: root.theme; checked: Boolean(cfg.autoStart); onToggled: function(v) { App.setSetting("autoStart", v) } }
                     }
                 }
             }
 
-            // 2. Signature Fluid Animation & Appearance
+            // 2. Liquid-Glass Animation & Appearance
             Rectangle {
                 Layout.fillWidth: true
                 Layout.leftMargin: 24
@@ -198,12 +200,12 @@ Item {
                     anchors.margins: 16
                     spacing: 12
 
-                    Text { text: "Fluid Animation & Appearance"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+                    Text { text: "Liquid-Glass Animation & Appearance"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
 
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
-                        Text { text: "Theme"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
+                        Text { text: "Appearance"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         Repeater {
                             model: root.themeModes
                             delegate: Button {
@@ -226,7 +228,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
-                        Text { text: "Accent color"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
+                        Text { text: "Standalone accent"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         Repeater {
                             model: root.accentSwatches
                             delegate: Rectangle {
@@ -250,8 +252,8 @@ Item {
                         Layout.fillWidth: true
                         ColumnLayout {
                             Layout.fillWidth: true
-                            Text { text: "Full-display refractive water ripple"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
-                            Text { text: "GPU-accelerated single top-center (0.50, 0.00) optical water-droplet refraction transition."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                            Text { text: "Liquid-glass animation"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Event-scoped frosted-glass diffusion and single top-center water-droplet refraction."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         }
                         ZenSwitch { theme: root.theme; checked: Boolean(cfg.animationsEnabled); onToggled: function(v) { App.setSetting("animationsEnabled", v) } }
                     }
@@ -259,7 +261,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
-                        Text { text: "Wave timing preset"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
+                        Text { text: "Timing preset"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         Repeater {
                             model: [
                                 { id: "elegant", label: "Elegant (1.60s)" },
@@ -293,7 +295,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        Text { text: "Wave intensity"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
+                        Text { text: "Refraction intensity"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         Slider {
                             Layout.fillWidth: true
                             from: 0.30
@@ -313,32 +315,20 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "Respect Do Not Disturb"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                        Text { text: "Notifications (respect Do Not Disturb)"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
                         ZenSwitch { theme: root.theme; checked: Boolean(cfg.respectDnd); onToggled: function(v) { App.setSetting("respectDnd", v) } }
                     }
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "Suppress full-display wave over fullscreen apps"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                        Text { text: "Suppress full-display animation over fullscreen apps"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
                         ZenSwitch { theme: root.theme; checked: Boolean(cfg.respectFullscreen); onToggled: function(v) { App.setSetting("respectFullscreen", v) } }
                     }
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "Show fluid wave across all monitors (default: active monitor)"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
-                        ZenSwitch { theme: root.theme; checked: Boolean(cfg.multiMonitorAnimation); onToggled: function(v) { App.setSetting("multiMonitorAnimation", v) } }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text { text: "Notification sounds"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
-                        ZenSwitch { theme: root.theme; checked: Boolean(cfg.notificationSounds); onToggled: function(v) { App.setSetting("notificationSounds", v) } }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
                         spacing: 8
-                        Text { text: "Preview wave"; font.pixelSize: 12; color: theme.textSecondary }
+                        Text { text: "Preview transition"; font.pixelSize: 12; color: theme.textSecondary; Layout.preferredWidth: 168 }
                         Button {
                             text: "Incoming Request"
                             implicitHeight: 30
@@ -350,13 +340,6 @@ Item {
                             text: "Connected"
                             implicitHeight: 30
                             onClicked: App.previewFluidWave(1)
-                            background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
-                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        }
-                        Button {
-                            text: "Completed"
-                            implicitHeight: 30
-                            onClicked: App.previewFluidWave(2)
                             background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
                             contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         }
@@ -381,12 +364,12 @@ Item {
                     anchors.margins: 16
                     spacing: 12
 
-                    Text { text: "Transfers, Network & Thunar"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+                    Text { text: "Transfers & Desktop Integration"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
 
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        Text { text: "Filename conflict policy"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
+                        Text { text: "Filename conflict policy"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         Repeater {
                             model: [
                                 { id: "keep_both", label: "Keep both" },
@@ -408,19 +391,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        Text { text: "Max concurrent transfers"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
-                        SpinBox {
-                            from: 1
-                            to: 4
-                            value: cfg.maxConcurrentTransfers || 2
-                            onValueModified: App.setSetting("maxConcurrentTransfers", value)
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-                        Text { text: "Bandwidth limit (KiB/s)"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
+                        Text { text: "Bandwidth limit (KiB/s)"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         TextField {
                             implicitWidth: 120
                             implicitHeight: 32
@@ -435,29 +406,19 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 10
-                        Text { text: "History retention (days)"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
-                        SpinBox {
-                            from: 1
-                            to: 365
-                            value: cfg.historyRetentionDays || 30
-                            onValueModified: App.setSetting("historyRetentionDays", value)
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-                        Text { text: "Preferred network iface"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 160 }
-                        TextField {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            implicitHeight: 32
-                            text: cfg.preferredInterface || ""
-                            placeholderText: "Auto (all private LAN interfaces)"
-                            color: theme.textPrimary
-                            placeholderTextColor: theme.textMuted
-                            onEditingFinished: App.setSetting("preferredInterface", text.trim())
-                            background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
+                            spacing: 1
+                            Text { text: "Transfer history"; font.pixelSize: 13; color: theme.textPrimary }
+                            Text { text: App.history.length + " recorded entry(s) stored locally in SQLite"; font.pixelSize: 11; color: theme.textSecondary }
+                        }
+                        Button {
+                            text: "Clear History"
+                            enabled: App.history.length > 0
+                            implicitHeight: 30
+                            onClicked: App.clearHistory()
+                            background: Rectangle { radius: theme.radiusSm; color: parent.enabled ? theme.surfaceElevated : theme.surface; border.width: 1; border.color: theme.border }
+                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: parent.enabled ? theme.textPrimary : theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         }
                     }
 
@@ -468,8 +429,8 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
-                            Text { text: "Thunar Context Menu ('Send Nearby with ZenDrop')"; font.pixelSize: 13; color: theme.textPrimary }
-                            Text { text: App.thunarInstalled ? "Installed cleanly in ~/.config/Thunar/uca.xml" : "Not installed yet (reversible, preserves existing actions)"; font.pixelSize: 11; color: theme.textSecondary }
+                            Text { text: "Thunar context menu ('Send Nearby with ZenDrop')"; font.pixelSize: 13; color: theme.textPrimary }
+                            Text { text: App.thunarInstalled ? "Installed in ~/.config/Thunar/uca.xml (safe argv -- %F)" : "Add a reversible context-menu action to Thunar"; font.pixelSize: 11; color: theme.textSecondary }
                         }
                         Button {
                             text: App.thunarInstalled ? "Remove Action" : "Install Action"
@@ -482,7 +443,60 @@ Item {
                 }
             }
 
-            Item { height: 20 }
+            // 4. About & Version Information (Section 5.D)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+                implicitHeight: sec4.implicitHeight + 32
+                radius: theme.radiusMd
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                RowLayout {
+                    id: sec4
+                    anchors.fill: parent
+                    anchors.margins: 16
+                    spacing: 14
+
+                    Image {
+                        width: 44
+                        height: 44
+                        source: theme.appLogoSource
+                        sourceSize: Qt.size(88, 88)
+                        smooth: true
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            text: "ZenDrop v" + App.version + " — Share seamlessly."
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                            color: theme.textPrimary
+                        }
+                        Text {
+                            text: "Protocol v1 · Mutual TLS 1.3 (ECDSA P-256) · Streaming SHA-256 · Apache-2.0 License"
+                            font.pixelSize: 11
+                            color: theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "Local SPKI Fingerprint: " + App.shortFingerprint + " · Zero cloud, telemetry, or external servers"
+                            font.family: "monospace"
+                            font.pixelSize: 10
+                            color: theme.textMuted
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+            }
+
+            Item { height: 22 }
         }
     }
 }

@@ -34,10 +34,12 @@ Run the non-root reproducible packaging script:
 ```
 
 This produces under `dist/`:
-- `zendrop_1.0.0_amd64.deb` — Native Debian/Kali binary package (zero root pre/postinst scripts, zero repository/service modifications).
+- `zendrop_1.0.0_amd64.deb` — Native Debian/Kali binary package (zero root pre/postinst scripts, zero repository/service modifications, includes full `hicolor` SVG + 16–512 px PNG icon suite and AppStream `io.github.zendrop.ZenDrop.metainfo.xml`).
 - `zendrop-1.0.0-src.tar.gz` — Deterministic source release tarball.
 - `zendrop-1.0.0.spdx.json` — SPDX 2.3 Software Bill of Materials (SBOM).
 - `SHA256SUMS` — Cryptographic installation checksums.
+
+*(AppImage Note)*: To produce an optional portable AppImage on distributions with `linuxdeploy` + `linuxdeploy-plugin-qt` + `appimagetool` installed, stage `cmake --install build --prefix AppDir/usr` and run `QML_SOURCES_PATHS=src/qml linuxdeploy --appdir AppDir --plugin qt --output appimage`. On Kali/Debian/Ubuntu workstations, the native `.deb` package is recommended as it shares system-patched OpenSSL 3 and Wayland/Mesa drivers cleanly without bundling duplicate shared libraries.
 
 ## 4. Clean Installation & Complete Reversible Uninstall
 

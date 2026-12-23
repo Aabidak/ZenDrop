@@ -32,6 +32,9 @@ struct PeerSessionInfo {
     bool trusted = false;
     bool qrVerified = false;
     bool initiator = false;
+    int previewFileCount = 0;
+    qint64 previewTotalBytes = 0;
+    QStringList previewFileNames;
     QString state; // handshaking | pending | connected | disconnected | rejected | failed
 };
 
@@ -57,6 +60,7 @@ struct TransferState {
     QString errorMessage;
     QList<TransferFileSpec> files;
     int currentFileIndex = 0;
+    qint64 currentFileTransferredBytes = 0;
     qint64 totalBytes = 0;
     qint64 transferredBytes = 0;
     double speedBytesPerSec = 0.0;
@@ -73,6 +77,7 @@ public:
 
     bool startListening(quint16 port = 0, QString* errorOut = nullptr);
     void stopListening();
+    void stopAllAndClose(const QString& reason = QStringLiteral("ZenDrop disabled"));
     quint16 listenPort() const { return m_server ? m_server->serverPort() : 0; }
     bool isListening() const { return m_server && m_server->isListening(); }
 
@@ -85,8 +90,11 @@ public:
                           quint16 port,
                           const QString& expectedDeviceId = {},
                           const QString& expectedFingerprint = {},
-                          const QString& pairToken = {});
-    void acceptConnection(const QString& sessionId, bool trustPeer = false);
+                          const QString& pairToken = {},
+                          int previewFileCount = 0,
+                          qint64 previewTotalBytes = 0,
+                          const QStringList& previewFileNames = {});
+    void acceptConnection(const QString& sessionId, bool trustPeer = false, bool approvePreviewedTransfer = false);
     void declineConnection(const QString& sessionId);
     void cancelPendingConnection(const QString& sessionId);
     void disconnectSession(const QString& sessionId);
@@ -134,6 +142,10 @@ private:
         QString expectedFingerprint;
         QString outgoingPairToken;
         QString localNonce;
+        bool singleUsePreviewApproved = false;
+        int approvedPreviewCount = 0;
+        qint64 approvedPreviewBytes = 0;
+        QStringList approvedPreviewNames;
         QTimer* expiryTimer = nullptr;
         bool closing = false;
     };
@@ -199,7 +211,7 @@ private:
     SSL_CTX* m_clientSslCtx = nullptr;
 
     ReplayGuard m_replayGuard;
-    RateLimiter m_rateLimiter{8, 30};
+    RateLimiter m_rateLimiter{24, 60};
     QString m_pairToken;
     qint64 m_pairTokenExpiresAt = 0;
     int m_requestExpiryMs = kRequestExpirySec * 1000;

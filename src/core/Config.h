@@ -11,6 +11,8 @@ namespace zendrop {
 struct AppSettings {
     int schemaVersion = 1;
     bool onboardingCompleted = false;
+    bool zendropEnabled = true;          // Master ZenDrop On / Off switch (stops discovery & listener when false)
+    bool allowIncomingRequests = true;   // Allow incoming connection/transfer requests
     QString deviceName = QStringLiteral("Linux Device");
     QString avatarId = QStringLiteral("wave"); // wave | compass | shield | terminal | spark | leaf
     QString receiveDir;
@@ -23,7 +25,7 @@ struct AppSettings {
     double animationIntensity = 0.85;
     bool reducedMotion = false;
     bool multiMonitorAnimation = false;
-    QString accentColor = QStringLiteral("#34d399");
+    QString accentColor = QStringLiteral("#38bdf8");
     QString themeMode = QStringLiteral("system"); // system | dark | light | caelestia
     bool notificationSounds = false;
     bool respectDnd = true;

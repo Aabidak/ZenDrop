@@ -168,7 +168,7 @@ bool WaylandOverlayAdapter::nativeBackdropBlurActive() {
     return g_hyprBlurActive;
 }
 
-bool WaylandOverlayAdapter::configureFullDisplayWaveSurface(QWindow* window, QScreen* screen) {
+bool WaylandOverlayAdapter::configureFullDisplayWaveSurface(QWindow* window, QScreen* screen, bool interceptClickForSafety) {
     if (!window) return false;
     const auto& api = loadLayerShellApi();
     if (!api.loaded())
@@ -176,7 +176,10 @@ bool WaylandOverlayAdapter::configureFullDisplayWaveSurface(QWindow* window, QSc
 
     ensureHyprlandLayerBlurRule();
 
-    window->setFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput);
+    Qt::WindowFlags flags = Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus;
+    if (!interceptClickForSafety)
+        flags |= Qt::WindowTransparentForInput;
+    window->setFlags(flags);
     QSurfaceFormat fmt = window->format();
     fmt.setAlphaBufferSize(8);
     window->setFormat(fmt);
@@ -193,13 +196,15 @@ bool WaylandOverlayAdapter::configureFullDisplayWaveSurface(QWindow* window, QSc
     api.setLayer(layerWin, 3); // LayerOverlay
     api.setAnchors(layerWin, 1 | 2 | 4 | 8); // Full display
     api.setExclusiveZone(layerWin, -1);
-    api.setKeyboardInteractivity(layerWin, 0); // Always passive click-through!
+    api.setKeyboardInteractivity(layerWin, 0); // Preserve user's active keyboard focus
     api.setScope(layerWin, QStringLiteral("zendrop-overlay"));
     if (api.setScreen && screen)
         api.setScreen(layerWin, screen);
 
-    // 1x1 off-corner empty input mask => 100% click-through across entire display
-    window->setMask(QRegion(0, 0, 1, 1));
+    if (!interceptClickForSafety) {
+        // 1x1 off-corner empty input mask => 100% click-through when no frozen snapshot is shown
+        window->setMask(QRegion(0, 0, 1, 1));
+    }
     return true;
 }
 

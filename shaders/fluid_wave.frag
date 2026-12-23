@@ -11,18 +11,39 @@ layout(std140, binding = 0) uniform buf {
     float aspect;           // Display width / height (W / H)
     float refractAmp;       // Radial displacement amplitude in display-height UV units (~0.0165 default)
     float waveHalfWidth;    // Half-width of the single radial wavefront (~0.175 display-height units)
-    float frostStrength;    // Subtle frosted-glass blend strength (0.0 -> 0.45, never heavy blur)
+    float frostStrength;    // Spatial frosted-glass target depth (0.0 -> 1.0, default 1.0 = full sigma~13.6px frost)
     float highlightSubtle;  // Extremely subtle water-slope specular differential (~0.020 max)
     float hasSnapshot;      // 1.0 = authorized event-scoped desktop texture bound, 0.0 = fallback
+    float tintR;            // Adaptive glass tint R (subtle ~3.2% optical glass depth)
+    float tintG;            // Adaptive glass tint G
+    float tintB;            // Adaptive glass tint B
 };
 
 layout(binding = 1) uniform sampler2D sharpBackdrop;
-layout(binding = 2) uniform sampler2D frostedBackdrop;
+layout(binding = 2) uniform sampler2D midFrostBackdrop;
+layout(binding = 3) uniform sampler2D deepFrostBackdrop;
 
 // C2-continuous quintic Perlin smootherstep: 6u^5 - 15u^4 + 10u^3
 float smoother(float edge0, float edge1, float x) {
     float u = clamp((x - edge0) / max(0.0001, edge1 - edge0), 0.0, 1.0);
     return u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+}
+
+// Continuous multi-scale spatial Gaussian progression:
+//   f = 0.0 -> 100% sharp (sigma = 0 px)
+//   f = 0.5 -> 100% mid-frost (sigma ~ 6.4 px)
+//   f = 1.0 -> 100% deep-frost (sigma ~ 13.6 px, 0% sharp bleed-through!)
+vec3 sampleFrostedGlass(vec2 uv, float f) {
+    float fc = clamp(f, 0.0, 1.0);
+    if (fc <= 0.5) {
+        vec3 s0 = texture(sharpBackdrop, uv).rgb;
+        vec3 s1 = texture(midFrostBackdrop, uv).rgb;
+        return mix(s0, s1, fc * 2.0);
+    } else {
+        vec3 s1 = texture(midFrostBackdrop, uv).rgb;
+        vec3 s2 = texture(deepFrostBackdrop, uv).rgb;
+        return mix(s1, s2, (fc - 0.5) * 2.0);
+    }
 }
 
 void main() {
@@ -47,9 +68,9 @@ void main() {
 
     // =========================================================================
     // 2. SIGNATURE 2.05s TIMELINE
-    //    0 -  400 ms : Gentle frosted-glass formation (NO top-center glow/cone!)
+    //    0 -  400 ms : Progressive spatial frosted-glass formation (NO glow/cone!)
     //  400 - 1700 ms : ONE continuous radial refractive water ripple past corners
-    // 1700 - 2050 ms : Smooth clarity restoration & request reveal
+    // 1700 - 2050 ms : Smooth spatial clarity restoration & request card reveal
     // =========================================================================
     float tFrostDone = (0.400 / 2.050) * dur;
     float tWaveDone  = (1.700 / 2.050) * dur;
@@ -57,17 +78,17 @@ void main() {
 
     float frostIn  = smoother(0.0, tFrostDone, t);
     float frostOut = 1.0 - smoother(tWaveDone, dur * 0.985, t);
-    float envFrost = frostIn * frostOut * clamp(frostStrength, 0.0, 0.85);
+    float envFrost = frostIn * frostOut * clamp(frostStrength, 0.0, 1.0);
 
     // =========================================================================
     // 3. SINGLE COMPACT-SUPPORT SOLITARY WATER-DROPLET WAVEFRONT
     //    H(s) = (1 - s^2)^4 for |s| < 1, identically 0 for |s| >= 1.
     //    Slope D(s) = -dH/ds = 8 * s * (1 - s^2)^3:
-    //      - Ahead of wave (s >= +1) : 0.0 displacement (undisturbed pixels)
+    //      - Ahead of wave (s >= +1) : 0.0 displacement (undisturbed frosted sheet)
     //      - Leading flank           : natural optical compression
     //      - Across convex crest     : natural convex water-lens expansion
     //      - Trailing flank          : smooth relaxation back to 0.0
-    //      - Behind wave (s <= -1)   : 0.0 displacement (still pond, zero trailing rings!)
+    //      - Behind wave (s <= -1)   : 0.0 displacement (still glass, zero extra rings!)
     // =========================================================================
     float uWave = clamp((t - tFrostDone) / max(0.001, tWaveExit - tFrostDone), 0.0, 1.0);
     float pWave = mix(uWave, 1.0 - pow(1.0 - uWave, 1.38), 0.42);
@@ -82,9 +103,12 @@ void main() {
 
     float s = (r - rCenter) / wHalf;
     float slopeNorm = 0.0;
+    float crestHeight = 0.0;
     if (abs(s) < 1.0) {
         float m = 1.0 - s * s;
-        slopeNorm = (8.0 * s * m * m * m) / 1.893658;
+        float m3 = m * m * m;
+        slopeNorm = (8.0 * s * m3) / 1.893658;
+        crestHeight = m3 * m;
     }
 
     // Radial texture-coordinate displacement (strictly diffeomorphic: compression + expansion, zero folding)
@@ -96,21 +120,27 @@ void main() {
     vec2 sampleUv = clamp(uv + uvOffset * mix(0.35, 1.0, bezelGuard), vec2(0.0005), vec2(0.9995));
 
     if (hasSnapshot > 0.5) {
-        vec3 sharpRgb   = texture(sharpBackdrop, sampleUv).rgb;
-        vec3 frostedRgb = texture(frostedBackdrop, sampleUv).rgb;
-        vec3 refracted  = mix(sharpRgb, frostedRgb, envFrost);
+        // Subtle optical water-lens focusing across the convex droplet crest (<= 14% local clarity shift)
+        float localFrost = clamp(envFrost * (1.0 - 0.14 * crestHeight * waveEnv), 0.0, 1.0);
+        vec3 refracted = sampleFrostedGlass(sampleUv, localFrost);
 
-        // Extremely subtle water-surface optical caustics (<= 2.0% delta; zero glowing rings, zero tint!)
+        // Subtle optical depth of translucent frosted glass (<= 3.2% adaptive glass sheen, zero opaque wash!)
+        vec3 glassTint = mix(vec3(0.88, 0.94, 0.99), clamp(vec3(tintR, tintG, tintB), vec3(0.25), vec3(1.0)), 0.35);
+        refracted = mix(refracted, mix(refracted, glassTint, 0.24), envFrost * 0.13);
+        float fresnelSheen = (1.0 - uv.y * 0.55) * 0.010 * envFrost;
+
+        // Extremely subtle water-surface optical caustics (<= 2.2% delta; zero glowing rings, zero neon!)
         float waterMicroSheen = slopeNorm * clamp(highlightSubtle, 0.0, 0.045) * waveEnv;
-        refracted = clamp(refracted + vec3(waterMicroSheen), 0.0, 1.0);
+        refracted = clamp(refracted + vec3(fresnelSheen + waterMicroSheen), 0.0, 1.0);
 
-        float liveBlendIn  = smoother(0.0, 0.022 * dur, t);
-        float liveBlendOut = 1.0 - smoother((1.760 / 2.050) * dur, dur, t);
+        // Immediate smooth composite entry & smooth clarity exit
+        float liveBlendIn  = smoother(0.0, 0.012 * dur, t);
+        float liveBlendOut = 1.0 - smoother((1.840 / 2.050) * dur, dur, t);
         float outAlpha = clamp(liveBlendIn * liveBlendOut * qt_Opacity, 0.0, 1.0);
 
         fragColor = vec4(refracted * outAlpha, outAlpha);
     } else {
-        float fallbackAlpha = abs(slopeNorm) * 0.065 * waveEnv * qt_Opacity;
-        fragColor = vec4(vec3(0.95) * fallbackAlpha, fallbackAlpha);
+        float fallbackAlpha = (envFrost * 0.06 + abs(slopeNorm) * 0.065 * waveEnv) * qt_Opacity;
+        fragColor = vec4(vec3(0.92, 0.96, 1.0) * fallbackAlpha, fallbackAlpha);
     }
 }

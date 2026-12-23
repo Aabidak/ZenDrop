@@ -240,6 +240,19 @@ bool RateLimiter::allow(const QString& peerKey, qint64 nowSec) {
     if (m_globalHits.size() >= m_maxGlobal)
         return false;
 
+    if (!m_peerHits.contains(peerKey) && m_peerHits.size() >= 1024) {
+        for (auto it = m_peerHits.begin(); it != m_peerHits.end();) {
+            while (!it.value().isEmpty() && it.value().first() < windowStart)
+                it.value().removeFirst();
+            if (it.value().isEmpty())
+                it = m_peerHits.erase(it);
+            else
+                ++it;
+        }
+        if (m_peerHits.size() >= 1024)
+            return false;
+    }
+
     auto& hits = m_peerHits[peerKey];
     while (!hits.isEmpty() && hits.first() < windowStart)
         hits.removeFirst();

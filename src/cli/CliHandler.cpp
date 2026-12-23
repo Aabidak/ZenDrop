@@ -43,7 +43,7 @@ void printHelp() {
 bool CliHandler::isCliCommand(const QStringList& args) {
     if (args.size() < 2) return false;
     const QString a1 = args[1];
-    if (a1 == QLatin1String("--background") || a1 == QLatin1String("--preview-wave"))
+    if (a1 == QLatin1String("--") || a1 == QLatin1String("--background") || a1 == QLatin1String("--preview-wave"))
         return false; // GUI flags
     static const QStringList cliCmds{
         QStringLiteral("--help"), QStringLiteral("-h"),
@@ -54,9 +54,13 @@ bool CliHandler::isCliCommand(const QStringList& args) {
         QStringLiteral("trust"), QStringLiteral("settings")
     };
     if (cliCmds.contains(a1)) {
-        // `zendrop send <paths>` without `--to` / `--qr` launches/forwards to GUI cleanly!
-        if (a1 == QLatin1String("send") && !args.contains(QStringLiteral("--to")) && !args.contains(QStringLiteral("--qr")))
-            return false;
+        if (a1 == QLatin1String("send")) {
+            // Only treat `--to` / `--qr` BEFORE `--` as CLI headless send flags!
+            const int dd = args.indexOf(QStringLiteral("--"));
+            const QStringList opts = (dd > 0) ? args.mid(0, dd) : args;
+            if (!opts.contains(QStringLiteral("--to")) && !opts.contains(QStringLiteral("--qr")))
+                return false;
+        }
         return true;
     }
     return false;
@@ -310,9 +314,17 @@ int CliHandler::run(int argc, char* argv[]) {
         quint16 targetPort = 0;
         QString expectedId, expectedFp, pairTok;
         QStringList filePaths;
+        bool afterDashDash = false;
 
         for (int i = 2; i < args.size(); ++i) {
-            if (args[i] == QLatin1String("--to") && i + 1 < args.size()) {
+            if (afterDashDash) {
+                if (!args[i].isEmpty())
+                    filePaths.append(args[i]);
+                continue;
+            }
+            if (args[i] == QLatin1String("--")) {
+                afterDashDash = true;
+            } else if (args[i] == QLatin1String("--to") && i + 1 < args.size()) {
                 const QString hp = args[++i];
                 const int col = hp.lastIndexOf(QLatin1Char(':'));
                 if (col > 0) {
@@ -336,8 +348,16 @@ int CliHandler::run(int argc, char* argv[]) {
         }
 
         if (filePaths.isEmpty() || targetHost.isEmpty() || targetPort == 0) {
-            std::cerr << "Usage: zendrop send <file-or-folder...> --to <host:port> | --qr <uri>\n";
+            std::cerr << "Usage: zendrop send [--to <host:port> | --qr <uri>] [--] <file-or-folder...>\n";
             return 2;
+        }
+
+        QList<SafeFileCandidate> previewCandidates;
+        qint64 previewBytes = 0;
+        QStringList previewNames;
+        if (SafeFs::collectLocalSelection(filePaths, &previewCandidates, &previewBytes)) {
+            for (int i = 0; i < qMin<qsizetype>(8, previewCandidates.size()); ++i)
+                previewNames.append(previewCandidates[i].relativePath.left(96));
         }
 
         TransferEngine engine(&ident, &cfg);
@@ -379,7 +399,8 @@ int CliHandler::run(int argc, char* argv[]) {
             app.quit();
         });
 
-        engine.connectToPeer(targetHost, targetPort, expectedId, expectedFp, pairTok);
+        engine.connectToPeer(targetHost, targetPort, expectedId, expectedFp, pairTok,
+                             previewCandidates.size(), previewBytes, previewNames);
         return app.exec(), exitCode;
     }
 

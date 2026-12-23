@@ -62,22 +62,12 @@ Item {
 
                         RowLayout {
                             spacing: 14
-                            Rectangle {
+                            Image {
                                 width: 48
                                 height: 48
-                                radius: 14
-                                color: theme.accentSoft
-                                border.width: 1
-                                border.color: theme.accentBorder
-
-                                Image {
-                                    anchors.centerIn: parent
-                                    width: 28
-                                    height: 28
-                                    source: "qrc:/icons/zendrop.svg"
-                                    sourceSize: Qt.size(56, 56)
-                                    smooth: true
-                                }
+                                source: theme.appLogoSource
+                                sourceSize: Qt.size(96, 96)
+                                smooth: true
                             }
 
                             ColumnLayout {
@@ -279,13 +269,13 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 1
                                     Text {
-                                        text: "Full-display fluid connection waves"
+                                        text: "Liquid-glass connection animation"
                                         font.pixelSize: 13
                                         font.weight: Font.Medium
                                         color: theme.textPrimary
                                     }
                                     Text {
-                                        text: "Smooth left-to-right liquid-light transition for requests and verified connections."
+                                        text: "Single top-center frosted-glass water-ripple refraction synchronized to your display."
                                         font.pixelSize: 11
                                         color: theme.textSecondary
                                         wrapMode: Text.WordWrap

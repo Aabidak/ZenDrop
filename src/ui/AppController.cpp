@@ -1,7 +1,6 @@
 #include "AppController.h"
 #include "QrSvg.h"
 
-#include <QAction>
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
@@ -9,14 +8,32 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QMenu>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <QUrl>
-#include <QWindow>
 
 namespace zendrop {
+
+namespace {
+bool isPotentiallyExecutableFile(const QFileInfo& fi) {
+    if (!fi.exists() || fi.isDir())
+        return false;
+    if (fi.isExecutable())
+        return true;
+    static const QStringList blockedExts{
+        QStringLiteral("sh"), QStringLiteral("bash"), QStringLiteral("zsh"),
+        QStringLiteral("fish"), QStringLiteral("py"), QStringLiteral("pl"),
+        QStringLiteral("rb"), QStringLiteral("desktop"), QStringLiteral("appimage"),
+        QStringLiteral("run"), QStringLiteral("bin"), QStringLiteral("elf"),
+        QStringLiteral("exe"), QStringLiteral("msi"), QStringLiteral("bat")
+    };
+    return blockedExts.contains(fi.suffix().toLower());
+}
+} // namespace
 
 AppController::AppController(Identity* identity,
                              ConfigStore* config,
@@ -41,14 +58,39 @@ AppController::AppController(Identity* identity,
         m_hasPendingRequest = true;
         emit pendingRequestChanged();
 
-        const QString desc = s.trusted
-            ? QStringLiteral("Verified trusted device wants to connect and share files.")
-            : QStringLiteral("Unverified nearby device wants to connect. Confirm code: %1").arg(s.sasCode);
+        // Ensure QML overlay engine is initialized if started in lightweight --background tray mode
+        if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader) {
+            m_uiLoader();
+        }
 
+        const QString authLabel = s.trusted
+            ? QStringLiteral("Trusted")
+            : (s.qrVerified ? QStringLiteral("QR Verified") : QStringLiteral("Unverified"));
+
+        const QString totalSz = s.previewFileCount > 0 ? formatBytes(s.previewTotalBytes) : QString();
+        const QString desc = s.previewFileCount > 0
+            ? QStringLiteral("%1 file(s) · %2 · Code %3").arg(s.previewFileCount).arg(totalSz, s.sasCode)
+            : (s.trusted
+               ? QStringLiteral("Trusted device wants to start an encrypted session.")
+               : QStringLiteral("Wants to connect over TLS 1.3 · Code %1").arg(s.sasCode));
+
+        bool shown = false;
         if (m_overlay) {
-            m_overlay->showIncomingRequest(s.sessionId, s.peerDisplayName, s.peerAvatarId, s.sasCode, s.trusted || s.qrVerified, desc);
-        } else {
+            shown = m_overlay->showIncomingRequest(
+                s.sessionId,
+                s.peerDisplayName,
+                s.peerShortFingerprint,
+                authLabel,
+                s.sasCode,
+                s.trusted || s.qrVerified,
+                s.previewFileCount,
+                totalSz,
+                s.previewFileNames,
+                desc);
+        }
+        if (!shown) {
             sendDesktopNotification(QStringLiteral("ZenDrop request from ") + s.peerDisplayName, desc);
+            showMainWindow();
         }
     });
 
@@ -61,13 +103,21 @@ AppController::AppController(Identity* identity,
         emit sessionChanged();
         syncTrustToDiscovery();
         emit trustedChanged();
-        setBanner(QStringLiteral("Connected securely to %1 (TLS 1.3 · %2)").arg(s.peerDisplayName, s.sasCode), false);
-        if (m_overlay)
+        setBanner(QStringLiteral("Connected to %1 (TLS 1.3 · %2)").arg(s.peerDisplayName, s.sasCode), false);
+        if (m_overlay && m_overlay->hasQmlEngine())
             m_overlay->showConnectionConfirmed(s.peerDisplayName);
         emit navigateToTab(1);
+
+        if (m_autoSendStagedOnConfirm && s.initiator && !m_selectedPaths.isEmpty()) {
+            m_autoSendStagedOnConfirm = false;
+            sendSelectedFiles();
+        } else {
+            m_autoSendStagedOnConfirm = false;
+        }
     });
 
     connect(m_engine, &TransferEngine::connectionRejected, this, [this](const QString& sid, const QString& peerName, const QString& reason) {
+        m_autoSendStagedOnConfirm = false;
         if (m_hasPendingRequest && m_pendingRequest.sessionId == sid) {
             m_hasPendingRequest = false;
             emit pendingRequestChanged();
@@ -83,6 +133,7 @@ AppController::AppController(Identity* identity,
     });
 
     connect(m_engine, &TransferEngine::connectionFailed, this, [this](const QString& sid, const QString& reason) {
+        m_autoSendStagedOnConfirm = false;
         if (m_hasPendingRequest && m_pendingRequest.sessionId == sid) {
             m_hasPendingRequest = false;
             emit pendingRequestChanged();
@@ -98,6 +149,7 @@ AppController::AppController(Identity* identity,
     });
 
     connect(m_engine, &TransferEngine::sessionDisconnected, this, [this](const QString& sid, const QString& peerName) {
+        m_autoSendStagedOnConfirm = false;
         if (m_hasActiveSession && m_activeSessionId == sid) {
             m_hasActiveSession = false;
             m_activeSessionId.clear();
@@ -107,10 +159,14 @@ AppController::AppController(Identity* identity,
     });
 
     connect(m_engine, &TransferEngine::incomingTransferOffer, this, [this](const TransferState& ts) {
-        m_pendingOffer = ts;
-        m_hasPendingOffer = true;
-        emit pendingOfferChanged();
+        if (ts.status == QLatin1String("offered")) {
+            m_pendingOffer = ts;
+            m_hasPendingOffer = true;
+            emit pendingOfferChanged();
+            showMainWindow();
+        }
         emit transfersChanged();
+        syncTrayState();
         sendDesktopNotification(
             QStringLiteral("Incoming files from ") + ts.peerName,
             QStringLiteral("%1 file(s) · %2").arg(ts.files.size()).arg(formatBytes(ts.totalBytes)));
@@ -122,6 +178,7 @@ AppController::AppController(Identity* identity,
             emit pendingOfferChanged();
         }
         emit transfersChanged();
+        syncTrayState();
         if (ts.status == QLatin1String("cancelled") || ts.status == QLatin1String("rejected"))
             emit historyChanged();
     });
@@ -133,13 +190,12 @@ AppController::AppController(Identity* identity,
         }
         emit transfersChanged();
         emit historyChanged();
+        syncTrayState();
         const QString msg = QStringLiteral("%1 %2 file(s) (%3) — SHA-256 verified")
             .arg(ts.direction == QLatin1String("receive") ? QStringLiteral("Received") : QStringLiteral("Sent"))
             .arg(ts.files.size())
             .arg(formatBytes(ts.totalBytes));
         setBanner(msg, false);
-        if (m_overlay)
-            m_overlay->showTransferComplete(msg);
         sendDesktopNotification(QStringLiteral("ZenDrop transfer complete"), msg);
     });
 
@@ -150,6 +206,7 @@ AppController::AppController(Identity* identity,
         }
         emit transfersChanged();
         emit historyChanged();
+        syncTrayState();
         setBanner(QStringLiteral("Transfer failed: ") + ts.errorMessage, true);
     });
 
@@ -159,6 +216,7 @@ AppController::AppController(Identity* identity,
             : QStringLiteral("%1 requested files: \"%2\"").arg(peerName, note);
         setBanner(msg, false);
         sendDesktopNotification(QStringLiteral("File request from ") + peerName, msg);
+        showMainWindow();
         emit navigateToTab(1);
     });
 
@@ -171,42 +229,153 @@ AppController::AppController(Identity* identity,
     syncTrustToDiscovery();
 }
 
+void AppController::setUiLoaderCallback(std::function<QWindow*()> loader) {
+    m_uiLoader = std::move(loader);
+}
+
+void AppController::attachMainWindow(QWindow* mainWindow) {
+    m_mainWindow = mainWindow;
+}
+
+void AppController::showMainWindow() {
+    if (!m_mainWindow && m_uiLoader) {
+        m_mainWindow = m_uiLoader();
+    }
+    if (m_mainWindow) {
+        m_mainWindow->show();
+        m_mainWindow->raise();
+        m_mainWindow->requestActivate();
+    }
+    emit requestShowWindow();
+}
+
 void AppController::setupTray(QWindow* mainWindow) {
+    if (mainWindow)
+        m_mainWindow = mainWindow;
     if (!QSystemTrayIcon::isSystemTrayAvailable() || m_tray)
         return;
-    m_tray = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/zendrop.svg")), this);
-    m_tray->setToolTip(QStringLiteral("ZenDrop — Nearby File Sharing"));
+
+    const bool sysDark = QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Light;
+    const QString trayIconRes = sysDark
+        ? QStringLiteral(":/icons/zendrop-tray-dark.svg")
+        : QStringLiteral(":/icons/zendrop-tray-light.svg");
+
+    m_tray = new QSystemTrayIcon(QIcon(trayIconRes), this);
+    m_tray->setToolTip(QStringLiteral("ZenDrop — Share seamlessly"));
 
     auto* menu = new QMenu();
     QAction* openAct = menu->addAction(QStringLiteral("Open ZenDrop"));
-    QAction* recvAct = menu->addAction(QStringLiteral("Open Received Folder"));
     menu->addSeparator();
+
+    m_trayEnabledAct = menu->addAction(QStringLiteral("ZenDrop Enabled"));
+    m_trayEnabledAct->setCheckable(true);
+
+    m_trayVisibleAct = menu->addAction(QStringLiteral("Visible to Nearby Devices"));
+    m_trayVisibleAct->setCheckable(true);
+
+    m_trayStatusAct = menu->addAction(QStringLiteral("Status: Ready"));
+    m_trayStatusAct->setEnabled(false);
+
+    menu->addSeparator();
+    QAction* recvAct = menu->addAction(QStringLiteral("Open Received Folder"));
     QAction* quitAct = menu->addAction(QStringLiteral("Quit ZenDrop"));
 
-    connect(openAct, &QAction::triggered, this, [this, mainWindow]() {
-        if (mainWindow) {
-            mainWindow->show();
-            mainWindow->raise();
-            mainWindow->requestActivate();
-        }
-        emit requestShowWindow();
+    connect(openAct, &QAction::triggered, this, &AppController::showMainWindow);
+    connect(m_trayEnabledAct, &QAction::triggered, this, [this](bool checked) {
+        setSetting(QStringLiteral("zendropEnabled"), checked);
+    });
+    connect(m_trayVisibleAct, &QAction::triggered, this, [this](bool checked) {
+        if (checked)
+            setSetting(QStringLiteral("hiddenTrustedOnly"), false);
+        setSetting(QStringLiteral("discoverable"), checked);
     });
     connect(recvAct, &QAction::triggered, this, &AppController::openReceivedFolder);
-    connect(quitAct, &QAction::triggered, qApp, &QCoreApplication::quit);
-    connect(m_tray, &QSystemTrayIcon::activated, this, [this, mainWindow](QSystemTrayIcon::ActivationReason reason) {
-        if (reason == QSystemTrayIcon::Trigger && mainWindow) {
-            mainWindow->show();
-            mainWindow->raise();
-            mainWindow->requestActivate();
+    connect(quitAct, &QAction::triggered, this, [this]() {
+        m_discovery->stopAll();
+        m_engine->stopAllAndClose(QStringLiteral("ZenDrop quitting"));
+        QCoreApplication::quit();
+    });
+    connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger) {
+            showMainWindow();
         }
     });
 
     m_tray->setContextMenu(menu);
+    syncTrayState();
     m_tray->show();
+}
+
+void AppController::syncTrayState() {
+    if (!m_tray)
+        return;
+    const AppSettings s = m_config->settings();
+    if (m_trayEnabledAct)
+        m_trayEnabledAct->setChecked(s.zendropEnabled);
+    if (m_trayVisibleAct) {
+        m_trayVisibleAct->setEnabled(s.zendropEnabled && s.allowIncomingRequests);
+        m_trayVisibleAct->setChecked(s.zendropEnabled && s.discoverable && !s.hiddenTrustedOnly);
+    }
+
+    QString statusLine = QStringLiteral("Status: Ready");
+    if (!s.zendropEnabled) {
+        statusLine = QStringLiteral("Status: Off (Network halted)");
+    } else {
+        int activeCount = 0;
+        const auto list = m_engine->activeTransfers();
+        for (const auto& t : list) {
+            if (t.status == QLatin1String("active") || t.status == QLatin1String("offered")) {
+                ++activeCount;
+                const int pct = t.totalBytes > 0 ? static_cast<int>((t.transferredBytes * 100) / t.totalBytes) : 0;
+                statusLine = QStringLiteral("Transferring: %1% (%2)")
+                    .arg(pct)
+                    .arg(t.speedBytesPerSec > 0 ? (formatBytes(static_cast<qint64>(t.speedBytesPerSec)) + QStringLiteral("/s")) : QStringLiteral("starting"));
+                break;
+            }
+        }
+        if (activeCount == 0) {
+            statusLine = (s.discoverable && !s.hiddenTrustedOnly && s.allowIncomingRequests)
+                ? QStringLiteral("Status: Visible on local LAN")
+                : QStringLiteral("Status: Hidden · Ready to send");
+        }
+    }
+    if (m_trayStatusAct)
+        m_trayStatusAct->setText(statusLine);
+    m_tray->setToolTip(QStringLiteral("ZenDrop — ") + statusLine);
+}
+
+void AppController::applyRuntimeNetworkPolicy() {
+    const AppSettings s = m_config->settings();
+    if (!s.zendropEnabled) {
+        m_discovery->stopAll();
+        m_engine->stopAllAndClose(QStringLiteral("ZenDrop disabled by user"));
+        if (m_overlay)
+            m_overlay->dismissActive(false);
+        m_hasActiveSession = false;
+        m_activeSessionId.clear();
+        m_hasPendingRequest = false;
+        m_hasPendingOffer = false;
+        emit sessionChanged();
+        emit pendingRequestChanged();
+        emit pendingOfferChanged();
+        emit peersChanged();
+        emit transfersChanged();
+    } else {
+        if (!m_engine->isListening()) {
+            QString err;
+            m_engine->startListening(s.listenPort, &err);
+        }
+        m_discovery->configure(m_identity->deviceId(), s.deviceName, s.avatarId, m_engine->listenPort(), s.preferredInterface);
+        m_discovery->startBrowsing();
+        m_discovery->setDiscoverable(s.onboardingCompleted && s.discoverable && !s.hiddenTrustedOnly && s.allowIncomingRequests);
+    }
+    syncTrayState();
+    emit networkChanged();
 }
 
 void AppController::preloadSharedPaths(const QStringList& paths) {
     addLocalPaths(paths);
+    showMainWindow();
     if (!m_selectedPaths.isEmpty())
         emit navigateToTab(1);
 }
@@ -220,11 +389,13 @@ QString AppController::pairUri() const {
 }
 
 QString AppController::pairQrSvg() const {
-    return QrSvg::encodeToSvgDataUri(pairUri(), QStringLiteral("#0f172a"), QStringLiteral("#ffffff"));
+    return QrSvg::encodeToSvgDataUri(pairUri(), QStringLiteral("#0b1826"), QStringLiteral("#ffffff"));
 }
 
 QVariantList AppController::peersList() const {
     QVariantList out;
+    if (!m_config->settings().zendropEnabled)
+        return out;
     for (const auto& p : m_discovery->peers()) {
         QVariantMap m;
         m[QStringLiteral("deviceId")] = p.deviceId;
@@ -269,6 +440,9 @@ QVariantMap AppController::pendingRequestMap() const {
     m[QStringLiteral("sasCode")] = m_pendingRequest.sasCode;
     m[QStringLiteral("trusted")] = m_pendingRequest.trusted;
     m[QStringLiteral("qrVerified")] = m_pendingRequest.qrVerified;
+    m[QStringLiteral("fileCount")] = m_pendingRequest.previewFileCount;
+    m[QStringLiteral("totalSizeText")] = m_pendingRequest.previewFileCount > 0 ? formatBytes(m_pendingRequest.previewTotalBytes) : QString();
+    m[QStringLiteral("fileNames")] = m_pendingRequest.previewFileNames;
     return m;
 }
 
@@ -281,7 +455,7 @@ QVariantMap AppController::pendingTransferOfferMap() const {
     m[QStringLiteral("totalBytes")] = m_pendingOffer.totalBytes;
     m[QStringLiteral("totalSizeText")] = formatBytes(m_pendingOffer.totalBytes);
     QStringList names;
-    for (int i = 0; i < qMin(5, m_pendingOffer.files.size()); ++i)
+    for (int i = 0; i < qMin(6, m_pendingOffer.files.size()); ++i)
         names.append(m_pendingOffer.files[i].relativePath);
     m[QStringLiteral("fileNames")] = names;
     return m;
@@ -297,16 +471,42 @@ QVariantList AppController::transfersList() const {
         m[QStringLiteral("status")] = t.status;
         m[QStringLiteral("errorMessage")] = t.errorMessage;
         m[QStringLiteral("fileCount")] = t.files.size();
-        m[QStringLiteral("fileSummary")] = t.files.isEmpty() ? QString() : (t.files.size() == 1 ? t.files.first().relativePath : QStringLiteral("%1 (+%2)").arg(t.files.first().relativePath).arg(t.files.size() - 1));
+        m[QStringLiteral("fileSummary")] = t.files.isEmpty()
+            ? QString()
+            : (t.files.size() == 1 ? t.files.first().relativePath
+                                   : QStringLiteral("%1 (+%2)").arg(t.files.first().relativePath).arg(t.files.size() - 1));
+
+        // Individual file progress + Overall progress (Section 5.B)
+        const int curIdx = qBound(0, t.currentFileIndex, qMax(0, static_cast<int>(t.files.size()) - 1));
+        const QString curName = t.files.isEmpty() ? QString() : t.files[curIdx].relativePath;
+        const qint64 curFileTotal = t.files.isEmpty() ? 0 : t.files[curIdx].size;
+        const qint64 curFileDone = (t.status == QLatin1String("completed")) ? curFileTotal : qMin(curFileTotal, t.currentFileTransferredBytes);
+        const double curFilePct = (curFileTotal > 0)
+            ? qBound(0.0, static_cast<double>(curFileDone) / static_cast<double>(curFileTotal), 1.0)
+            : (t.status == QLatin1String("completed") ? 1.0 : 0.0);
+
+        m[QStringLiteral("currentFileName")] = curName;
+        m[QStringLiteral("currentFileIndexText")] = QStringLiteral("%1 of %2").arg(qMin<int>(t.files.size(), t.currentFileIndex + 1)).arg(t.files.size());
+        m[QStringLiteral("currentFileProgress")] = curFilePct;
+        m[QStringLiteral("currentFileSizeText")] = QStringLiteral("%1 / %2").arg(formatBytes(curFileDone), formatBytes(curFileTotal));
+
         m[QStringLiteral("totalBytes")] = t.totalBytes;
         m[QStringLiteral("transferredBytes")] = t.transferredBytes;
         m[QStringLiteral("totalSizeText")] = formatBytes(t.totalBytes);
         m[QStringLiteral("transferredSizeText")] = formatBytes(t.transferredBytes);
-        const double pct = (t.totalBytes > 0) ? qBound(0.0, static_cast<double>(t.transferredBytes) / static_cast<double>(t.totalBytes), 1.0) : (t.status == QLatin1String("completed") ? 1.0 : 0.0);
+        const double pct = (t.totalBytes > 0)
+            ? qBound(0.0, static_cast<double>(t.transferredBytes) / static_cast<double>(t.totalBytes), 1.0)
+            : (t.status == QLatin1String("completed") ? 1.0 : 0.0);
         m[QStringLiteral("progress")] = pct;
-        m[QStringLiteral("speedText")] = t.speedBytesPerSec > 0 ? (formatBytes(static_cast<qint64>(t.speedBytesPerSec)) + QStringLiteral("/s")) : QStringLiteral("—");
-        m[QStringLiteral("etaText")] = (t.etaSeconds >= 0 && t.status == QLatin1String("active")) ? QStringLiteral("~%1s").arg(t.etaSeconds) : QStringLiteral("—");
-        m[QStringLiteral("destPath")] = t.files.size() == 1 ? t.files.first().finalPath : t.primaryDestPath;
+        m[QStringLiteral("speedText")] = t.speedBytesPerSec > 0
+            ? (formatBytes(static_cast<qint64>(t.speedBytesPerSec)) + QStringLiteral("/s"))
+            : QStringLiteral("—");
+        m[QStringLiteral("etaText")] = (t.etaSeconds >= 0 && t.status == QLatin1String("active"))
+            ? (t.etaSeconds == 0 ? QStringLiteral("< 1s") : QStringLiteral("~%1s").arg(t.etaSeconds))
+            : QStringLiteral("—");
+        const QString destPath = (t.files.size() == 1) ? t.files.first().finalPath : t.primaryDestPath;
+        m[QStringLiteral("destPath")] = destPath;
+        m[QStringLiteral("destIsSingleFile")] = (t.files.size() == 1 && !t.files.first().finalPath.isEmpty());
         out.append(m);
     }
     return out;
@@ -325,6 +525,9 @@ QVariantList AppController::historyList() const {
         m[QStringLiteral("status")] = h.status;
         m[QStringLiteral("sha256Short")] = h.sha256.left(12);
         m[QStringLiteral("destPath")] = h.destPath;
+        const QFileInfo fi(h.destPath);
+        m[QStringLiteral("destExists")] = !h.destPath.isEmpty() && fi.exists();
+        m[QStringLiteral("destIsFile")] = !h.destPath.isEmpty() && fi.exists() && fi.isFile();
         m[QStringLiteral("errorMessage")] = h.errorMessage;
         m[QStringLiteral("timeText")] = QDateTime::fromSecsSinceEpoch(h.finishedAt > 0 ? h.finishedAt : h.createdAt).toString(QStringLiteral("MMM d, hh:mm"));
         out.append(m);
@@ -365,13 +568,12 @@ void AppController::completeOnboarding(const QString& deviceName,
         s.receiveDir = receiveDir.trimmed();
     s.discoverable = discoverable;
     s.animationsEnabled = animationsEnabled;
+    s.zendropEnabled = true;
     s.onboardingCompleted = true;
     m_config->saveSettings(s);
 
-    m_discovery->configure(m_identity->deviceId(), s.deviceName, s.avatarId, m_engine->listenPort(), s.preferredInterface);
-    m_discovery->setDiscoverable(s.discoverable && !s.hiddenTrustedOnly);
+    applyRuntimeNetworkPolicy();
     emit settingsChanged();
-    emit networkChanged();
 }
 
 void AppController::setSetting(const QString& key, const QVariant& value) {
@@ -380,30 +582,60 @@ void AppController::setSetting(const QString& key, const QVariant& value) {
         setBanner(err, true);
         return;
     }
-    const AppSettings s = m_config->settings();
-    m_discovery->configure(m_identity->deviceId(), s.deviceName, s.avatarId, m_engine->listenPort(), s.preferredInterface);
-    m_discovery->setDiscoverable(s.discoverable && !s.hiddenTrustedOnly);
+    applyRuntimeNetworkPolicy();
     emit settingsChanged();
-    emit networkChanged();
 }
 
 void AppController::refreshDiscovery() {
+    if (!m_config->settings().zendropEnabled) {
+        setBanner(QStringLiteral("Turn ZenDrop On to scan for nearby devices"), false);
+        return;
+    }
     m_discovery->refreshNow();
     emit networkChanged();
     emit peersChanged();
 }
 
+void AppController::collectStagedPreview(int* countOut, qint64* totalBytesOut, QStringList* namesOut) const {
+    if (countOut) *countOut = 0;
+    if (totalBytesOut) *totalBytesOut = 0;
+    if (namesOut) namesOut->clear();
+    if (m_selectedPaths.isEmpty())
+        return;
+
+    QList<SafeFileCandidate> candidates;
+    qint64 total = 0;
+    if (!SafeFs::collectLocalSelection(m_selectedPaths, &candidates, &total))
+        return;
+    if (countOut) *countOut = candidates.size();
+    if (totalBytesOut) *totalBytesOut = total;
+    if (namesOut) {
+        for (int i = 0; i < qMin<qsizetype>(8, candidates.size()); ++i)
+            namesOut->append(candidates[i].relativePath.left(96));
+    }
+}
+
 void AppController::connectToDevice(const QString& deviceId) {
+    if (!m_config->settings().zendropEnabled) {
+        setBanner(QStringLiteral("ZenDrop is currently turned off"), true);
+        return;
+    }
     DiscoveredPeer p;
     if (!m_discovery->findPeer(deviceId, &p)) {
-        setBanner(QStringLiteral("Device is no longer reachable"), true);
+        setBanner(QStringLiteral("Device is no longer reachable on the local network"), true);
         return;
     }
     if (!p.compatible) {
         setBanner(QStringLiteral("Incompatible ZenDrop protocol version (v%1)").arg(p.protocolVersion), true);
         return;
     }
-    const QString sid = m_engine->connectToPeer(p.host, p.port, p.deviceId);
+    int pCount = 0;
+    qint64 pBytes = 0;
+    QStringList pNames;
+    collectStagedPreview(&pCount, &pBytes, &pNames);
+    m_autoSendStagedOnConfirm = (pCount > 0);
+
+    const QString sid = m_engine->connectToPeer(p.host, p.port, p.deviceId, {}, {}, pCount, pBytes, pNames);
     if (!sid.isEmpty()) {
         m_activeSessionId = sid;
         m_activeSession = PeerSessionInfo{};
@@ -414,17 +646,27 @@ void AppController::connectToDevice(const QString& deviceId) {
         m_activeSession.initiator = true;
         m_hasActiveSession = true;
         emit sessionChanged();
-        setBanner(QStringLiteral("Connection request sent to %1 — awaiting approval...").arg(p.displayName), false);
+        setBanner(QStringLiteral("Request sent to %1 — awaiting approval").arg(p.displayName), false);
     }
 }
 
 void AppController::connectManual(const QString& host, int port) {
+    if (!m_config->settings().zendropEnabled) {
+        setBanner(QStringLiteral("ZenDrop is currently turned off"), true);
+        return;
+    }
     const QString h = host.trimmed();
     if (h.isEmpty() || port <= 0 || port > 65535) {
         setBanner(QStringLiteral("Enter a valid local IP address and port"), true);
         return;
     }
-    const QString sid = m_engine->connectToPeer(h, static_cast<quint16>(port));
+    int pCount = 0;
+    qint64 pBytes = 0;
+    QStringList pNames;
+    collectStagedPreview(&pCount, &pBytes, &pNames);
+    m_autoSendStagedOnConfirm = (pCount > 0);
+
+    const QString sid = m_engine->connectToPeer(h, static_cast<quint16>(port), {}, {}, {}, pCount, pBytes, pNames);
     if (!sid.isEmpty()) {
         m_activeSessionId = sid;
         m_activeSession = PeerSessionInfo{};
@@ -434,17 +676,27 @@ void AppController::connectManual(const QString& host, int port) {
         m_activeSession.initiator = true;
         m_hasActiveSession = true;
         emit sessionChanged();
-        setBanner(QStringLiteral("Connecting to %1:%2 over TLS 1.3...").arg(h).arg(port), false);
+        setBanner(QStringLiteral("Connecting to %1:%2 over TLS 1.3…").arg(h).arg(port), false);
     }
 }
 
 void AppController::connectPairQr(const QString& uri) {
+    if (!m_config->settings().zendropEnabled) {
+        setBanner(QStringLiteral("ZenDrop is currently turned off"), true);
+        return;
+    }
     const PairQrPayload qr = Protocol::decodePairQrUri(uri);
     if (!qr.valid) {
         setBanner(QStringLiteral("Invalid or incompatible ZenDrop pairing code"), true);
         return;
     }
-    const QString sid = m_engine->connectToPeer(qr.host, qr.port, qr.deviceId, qr.fingerprint, qr.token);
+    int pCount = 0;
+    qint64 pBytes = 0;
+    QStringList pNames;
+    collectStagedPreview(&pCount, &pBytes, &pNames);
+    m_autoSendStagedOnConfirm = (pCount > 0);
+
+    const QString sid = m_engine->connectToPeer(qr.host, qr.port, qr.deviceId, qr.fingerprint, qr.token, pCount, pBytes, pNames);
     if (!sid.isEmpty()) {
         m_activeSessionId = sid;
         m_activeSession = PeerSessionInfo{};
@@ -455,26 +707,33 @@ void AppController::connectPairQr(const QString& uri) {
         m_activeSession.initiator = true;
         m_hasActiveSession = true;
         emit sessionChanged();
-        setBanner(QStringLiteral("Pairing with %1 using pinned fingerprint...").arg(qr.displayName), false);
+        setBanner(QStringLiteral("Pairing with %1 using pinned certificate…").arg(qr.displayName), false);
     }
 }
 
 void AppController::acceptIncomingRequest(const QString& sessionId, bool trustPeer) {
     if (m_overlay)
         m_overlay->dismissActive(true);
-    m_engine->acceptConnection(sessionId, trustPeer);
+    const bool approvePreview = m_hasPendingRequest &&
+                                m_pendingRequest.sessionId == sessionId &&
+                                m_pendingRequest.previewFileCount > 0;
+    m_engine->acceptConnection(sessionId, trustPeer, approvePreview);
 }
 
 void AppController::declineIncomingRequest(const QString& sessionId) {
+    if (m_overlay)
+        m_overlay->dismissActive(true);
     m_engine->declineConnection(sessionId);
 }
 
 void AppController::cancelOutgoingConnection() {
+    m_autoSendStagedOnConfirm = false;
     if (m_hasActiveSession && m_activeSession.state == QLatin1String("pending"))
         m_engine->cancelPendingConnection(m_activeSessionId);
 }
 
 void AppController::disconnectSession() {
+    m_autoSendStagedOnConfirm = false;
     if (m_hasActiveSession)
         m_engine->disconnectSession(m_activeSessionId);
 }
@@ -496,7 +755,7 @@ void AppController::addLocalPaths(const QStringList& paths) {
         if (!fi.exists() || fi.isSymLink())
             continue;
         const QString canon = fi.canonicalFilePath();
-        if (!m_selectedPaths.contains(canon))
+        if (!canon.isEmpty() && !m_selectedPaths.contains(canon))
             m_selectedPaths.append(canon);
     }
     recomputeSelectedSize();
@@ -542,11 +801,11 @@ void AppController::recomputeSelectedSize() {
 
 void AppController::sendSelectedFiles() {
     if (!m_hasActiveSession || m_activeSession.state != QLatin1String("connected")) {
-        setBanner(QStringLiteral("Connect to a nearby device first"), true);
+        setBanner(QStringLiteral("Select a nearby device to connect and send"), true);
         return;
     }
     if (m_selectedPaths.isEmpty()) {
-        setBanner(QStringLiteral("Select at least one file or folder to send"), true);
+        setBanner(QStringLiteral("Add at least one file or folder first"), true);
         return;
     }
     QString err;
@@ -555,7 +814,7 @@ void AppController::sendSelectedFiles() {
         setBanner(err.isEmpty() ? QStringLiteral("Failed to prepare file transfer") : err, true);
         return;
     }
-    setBanner(QStringLiteral("Transfer offered to %1 — waiting for confirmation").arg(m_activeSession.peerDisplayName), false);
+    setBanner(QStringLiteral("Streaming to %1 over TLS 1.3").arg(m_activeSession.peerDisplayName), false);
     emit navigateToTab(2);
 }
 
@@ -582,7 +841,7 @@ void AppController::revokeTrustedPeer(const QString& deviceId) {
     if (m_config->revokeTrustedPeer(deviceId)) {
         syncTrustToDiscovery();
         emit trustedChanged();
-        setBanner(QStringLiteral("Device trust revoked"), false);
+        setBanner(QStringLiteral("Removed trusted device"), false);
     }
 }
 
@@ -612,8 +871,32 @@ void AppController::openReceivedFolder() {
 }
 
 void AppController::openLocalPath(const QString& path) {
-    if (!path.isEmpty() && QFileInfo::exists(path))
-        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    if (path.isEmpty())
+        return;
+    const QFileInfo fi(path);
+    if (!fi.exists())
+        return;
+    // Security rule (Section 5.B): NEVER execute received scripts, .desktop launchers, or binaries!
+    if (isPotentiallyExecutableFile(fi)) {
+        setBanner(QStringLiteral("Opened containing folder — ZenDrop never executes received scripts or binaries"), false);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(fi.absolutePath()));
+        return;
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(fi.canonicalFilePath()));
+}
+
+void AppController::openContainingFolder(const QString& path) {
+    if (path.isEmpty()) {
+        openReceivedFolder();
+        return;
+    }
+    const QFileInfo fi(path);
+    if (!fi.exists()) {
+        openReceivedFolder();
+        return;
+    }
+    const QString folder = fi.isDir() ? fi.canonicalFilePath() : fi.absolutePath();
+    QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
 }
 
 void AppController::clearBanner() {
@@ -625,6 +908,8 @@ void AppController::clearBanner() {
 }
 
 void AppController::previewFluidWave(int mode, int freezeAtMs) {
+    if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
+        m_uiLoader();
     if (!m_overlay) return;
     m_overlay->showPreviewWave(mode, freezeAtMs);
 }
@@ -652,7 +937,7 @@ bool AppController::installThunarIntegration() {
         if (QFileInfo::exists(script)) {
             const int rc = QProcess::execute(QStringLiteral("/usr/bin/bash"), {script});
             emit settingsChanged();
-            setBanner(rc == 0 ? QStringLiteral("Thunar 'Send Nearby with ZenDrop' action installed") : QStringLiteral("Failed to install Thunar action"), rc != 0);
+            setBanner(rc == 0 ? QStringLiteral("Added 'Send Nearby with ZenDrop' to Thunar") : QStringLiteral("Failed to update Thunar actions"), rc != 0);
             return rc == 0;
         }
     }
@@ -668,7 +953,7 @@ bool AppController::uninstallThunarIntegration() {
         if (QFileInfo::exists(script)) {
             const int rc = QProcess::execute(QStringLiteral("/usr/bin/bash"), {script});
             emit settingsChanged();
-            setBanner(rc == 0 ? QStringLiteral("Thunar action removed cleanly") : QStringLiteral("Failed to remove Thunar action"), rc != 0);
+            setBanner(rc == 0 ? QStringLiteral("Removed ZenDrop action from Thunar") : QStringLiteral("Failed to update Thunar actions"), rc != 0);
             return rc == 0;
         }
     }
@@ -688,6 +973,8 @@ QString AppController::formatBytes(qint64 bytes) const {
 }
 
 void AppController::sendDesktopNotification(const QString& title, const QString& body) {
+    if (!m_config->settings().zendropEnabled)
+        return;
     if (m_config->settings().respectDnd &&
         EnvironmentDetector::isDoNotDisturbActive(m_env.desktopEnvironment, m_env.caelestiaDetected)) {
         return;
@@ -700,7 +987,7 @@ void AppController::sendDesktopNotification(const QString& title, const QString&
         notify.asyncCall(QStringLiteral("Notify"),
                          QStringLiteral("ZenDrop"),
                          static_cast<uint>(0),
-                         QStringLiteral("zendrop"),
+                         QStringLiteral("io.github.zendrop.ZenDrop"),
                          title,
                          body,
                          QStringList(),
@@ -723,19 +1010,23 @@ void AppController::setBanner(const QString& msg, bool isError) {
 }
 
 QJsonObject AppController::liveStatusJson() const {
+    const AppSettings s = m_config->settings();
     QJsonObject o;
     o[QStringLiteral("ok")] = true;
     o[QStringLiteral("running")] = true;
     o[QStringLiteral("version")] = version();
+    o[QStringLiteral("zendropEnabled")] = s.zendropEnabled;
+    o[QStringLiteral("allowIncomingRequests")] = s.allowIncomingRequests;
     o[QStringLiteral("deviceId")] = deviceId();
-    o[QStringLiteral("deviceName")] = m_config->settings().deviceName;
+    o[QStringLiteral("deviceName")] = s.deviceName;
     o[QStringLiteral("listenPort")] = listenPort();
     o[QStringLiteral("localAddress")] = localAddress();
-    o[QStringLiteral("discoverable")] = m_config->settings().discoverable;
-    o[QStringLiteral("peersDiscovered")] = m_discovery->peers().size();
+    o[QStringLiteral("discoverable")] = s.zendropEnabled && s.discoverable && !s.hiddenTrustedOnly;
+    o[QStringLiteral("peersDiscovered")] = s.zendropEnabled ? m_discovery->peers().size() : 0;
     o[QStringLiteral("activeSessions")] = m_engine->activeSessions().size();
     o[QStringLiteral("activeTransfers")] = m_engine->activeTransfers().size();
     o[QStringLiteral("overlayMode")] = m_env.overlayMode;
+    o[QStringLiteral("uiLoaded")] = (m_overlay && m_overlay->hasQmlEngine());
     return o;
 }
 

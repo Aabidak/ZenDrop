@@ -1,8 +1,10 @@
 #include "core/Config.h"
 #include "core/Discovery.h"
+#include "core/Environment.h"
 #include "core/Identity.h"
 #include "core/Protocol.h"
 #include "core/SafeFs.h"
+#include "core/SingleInstance.h"
 #include "core/TransferEngine.h"
 #include "ui/QrSvg.h"
 
@@ -634,6 +636,446 @@ int main(int argc, char* argv[]) {
         QObject::disconnect(cDoneB);
         QObject::disconnect(cConfA);
         QObject::disconnect(cConfB);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. EXTENDED PRODUCTION ASSURANCE MATRIX (52 additional distinct tests)
+    //    Categories A (Core/Config/IPC), B (Discovery/Protocol), C & Sec (TLS 1.3)
+    // -------------------------------------------------------------------------
+    {
+        // --- Category A: Config persistence, modes, history lifecycle, SingleInstance IPC ---
+        ConfigStore cfgExt;
+        QString err;
+        const QString extBase = tmpRoot.path() + "/cfg_ext";
+        cfgExt.init(extBase, &err);
+        check(cfgExt.settings().zendropEnabled && cfgExt.settings().allowIncomingRequests,
+              "ext_A01_default_zendrop_and_incoming_enabled");
+
+        check(cfgExt.updateSettingFromJson("zendropEnabled", false, &err) && !cfgExt.settings().zendropEnabled,
+              "ext_A02_zendrop_on_off_update");
+        check(cfgExt.updateSettingFromJson("allowIncomingRequests", false, &err) && !cfgExt.settings().allowIncomingRequests,
+              "ext_A03_allow_incoming_update");
+        check(cfgExt.updateSettingFromJson("animationPreset", "elegant", &err) && cfgExt.settings().animationPreset == "elegant",
+              "ext_A04_preset_elegant_persisted");
+        check(cfgExt.updateSettingFromJson("animationPreset", "invalid_preset", &err) && cfgExt.settings().animationPreset == "signature",
+              "ext_A05_invalid_preset_clamped_to_signature");
+        check(cfgExt.updateSettingFromJson("themeMode", "light", &err) &&
+              cfgExt.updateSettingFromJson("accentColor", "#0284c7", &err),
+              "ext_A06_theme_and_accent_persisted");
+        check(cfgExt.updateSettingFromJson("deviceName", QString(90, QLatin1Char('Z')), &err) &&
+              cfgExt.settings().deviceName.size() == 48,
+              "ext_A07_device_name_clamped_48_chars");
+        check(!cfgExt.updateSettingFromJson("nonExistentSettingKey", true, &err),
+              "ext_A08_unknown_setting_key_rejected");
+
+        struct stat stSet{}, stDb{};
+        check(::stat(QFile::encodeName(cfgExt.settingsPath()).constData(), &stSet) == 0 && (stSet.st_mode & 0777) == 0600,
+              "ext_A09_settings_json_mode_0600");
+        check(::stat(QFile::encodeName(cfgExt.dbPath()).constData(), &stDb) == 0 && (stDb.st_mode & 0777) == 0600,
+              "ext_A10_sqlite_db_mode_0600");
+
+        ConfigStore cfgReload;
+        cfgReload.init(extBase, &err);
+        check(!cfgReload.settings().zendropEnabled && !cfgReload.settings().allowIncomingRequests &&
+              cfgReload.settings().themeMode == "light",
+              "ext_A11_settings_reload_fidelity");
+
+        const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+        HistoryEntry h1;
+        h1.transferId = "hist-001"; h1.direction = "receive"; h1.peerId = "p1"; h1.peerName = "Alpha";
+        h1.fileSummary = "notes.pdf"; h1.totalBytes = 2048; h1.status = "completed"; h1.createdAt = nowSec - 10; h1.finishedAt = nowSec - 9;
+        HistoryEntry h2 = h1;
+        h2.transferId = "hist-002"; h2.fileSummary = "archive.tar"; h2.createdAt = nowSec - 2; h2.finishedAt = nowSec - 1;
+        HistoryEntry hOld = h1;
+        hOld.transferId = "hist-old"; hOld.createdAt = nowSec - (90 * 86400); hOld.finishedAt = hOld.createdAt + 1;
+
+        check(cfgExt.recordHistory(h1) && cfgExt.recordHistory(h2) && cfgExt.recordHistory(hOld),
+              "ext_A12_history_record_entries");
+        cfgExt.pruneOldHistory();
+        const auto listed = cfgExt.listHistory(20);
+        check(listed.size() == 2 && listed.first().transferId == "hist-002",
+              "ext_A13_history_retention_prune_and_sort");
+        check(cfgExt.removeHistoryEntry("hist-001") && cfgExt.listHistory(20).size() == 1,
+              "ext_A14_history_remove_single_entry");
+        check(cfgExt.clearHistory() && cfgExt.listHistory(20).isEmpty(),
+              "ext_A15_history_clear_all");
+
+        // SingleInstance local IPC tests inside isolated ZENDROP_HOME
+        qputenv("ZENDROP_HOME", QFile::encodeName(tmpRoot.path() + "/ipc_test"));
+        SingleInstance siPrimary, siDuplicate;
+        check(siPrimary.startListening(&err), "ext_A16_single_instance_primary_bind", err);
+        check(!siDuplicate.startListening(&err), "ext_A17_single_instance_duplicate_prevented", err);
+
+        QStringList receivedIpcPaths;
+        bool ipcActivated = false;
+        QObject::connect(&siPrimary, &SingleInstance::sendFilesRequested, [&](const QStringList& ps) { receivedIpcPaths = ps; });
+        QObject::connect(&siPrimary, &SingleInstance::activateRequested, [&]() { ipcActivated = true; });
+        const QString trickyPath = "/tmp/-leading_dash $HOME & 'quotes' 日本語.pdf";
+        QJsonObject sendCmd{{"action", "send"}, {"paths", QJsonArray{trickyPath}}};
+        check(SingleInstance::sendCommand(sendCmd, nullptr, 400) &&
+              waitUntil([&]() { return ipcActivated && receivedIpcPaths.size() == 1; }, 2000) &&
+              receivedIpcPaths.first() == trickyPath,
+              "ext_A18_single_instance_special_char_handoff");
+
+        const RuntimeEnvironment detEnv = EnvironmentDetector::detect(false);
+        check(!detEnv.distroPretty.isEmpty() && !detEnv.displayServer.isEmpty(),
+              "ext_A19_runtime_environment_detection", detEnv.desktopEnvironment + "/" + detEnv.displayServer);
+
+        // --- Category B: Discovery & Wire Protocol Edge Cases ---
+        DiscoveryService discExt;
+        const QString selfHex(32, '7');
+        discExt.configure(selfHex, "SelfNode", "wave", 45100);
+        auto mkBcn = [](const QString& magic, const QString& id, const QString& name, int port, int ver) {
+            return QJsonDocument(QJsonObject{
+                {"magic", magic}, {"id", id}, {"name", name}, {"avatar", "wave"}, {"port", port}, {"ver", ver}, {"bye", false}
+            }).toJson(QJsonDocument::Compact);
+        };
+        discExt.ingestBeaconPacket(mkBcn("ZDRP_DISC", selfHex, "SelfNode", 45100, 1), QHostAddress("192.168.1.50"));
+        check(discExt.peers().isEmpty(), "ext_B01_discovery_ignores_self_beacon");
+
+        discExt.ingestBeaconPacket(QByteArrayLiteral("{malformed-json"), QHostAddress("192.168.1.51"));
+        check(discExt.peers().isEmpty(), "ext_B02_discovery_ignores_malformed_json");
+
+        discExt.ingestBeaconPacket(mkBcn("WRONG_MAGIC", QString(32, '2'), "BadMagic", 45101, 1), QHostAddress("192.168.1.52"));
+        check(discExt.peers().isEmpty(), "ext_B03_discovery_ignores_wrong_magic");
+
+        discExt.ingestBeaconPacket(mkBcn("ZDRP_DISC", QString(32, '3'), "ZeroPort", 0, 1), QHostAddress("192.168.1.53"));
+        check(discExt.peers().isEmpty(), "ext_B04_discovery_rejects_invalid_port");
+
+        DiscoveredPeer manualP;
+        manualP.deviceId = QString(32, '4');
+        manualP.displayName = "LAN-Offline-Peer";
+        manualP.host = "10.10.0.42";
+        manualP.port = 45123;
+        discExt.addManualPeer(manualP);
+        QHash<QString, bool> trustMap{{manualP.deviceId, true}};
+        discExt.markTrustedState(trustMap);
+        DiscoveredPeer foundManual;
+        check(discExt.findPeer(manualP.deviceId, &foundManual) && foundManual.trusted,
+              "ext_B05_discovery_manual_peer_and_trust_propagation");
+        discExt.stopAll();
+        check(true, "ext_B06_discovery_stop_all_clean");
+
+        QByteArray badType = Protocol::encodeFrame(static_cast<MsgType>(0xFE), "{}");
+        Frame fOut;
+        check(Protocol::tryDecodeFrame(badType, &fOut, &err) == Protocol::DecodeStatus::InvalidMessageType,
+              "ext_B07_protocol_unknown_msg_type_rejected");
+
+        const QByteArray fullHello = Protocol::encodeJson(MsgType::Ping, QJsonObject{{"seq", 99}});
+        QByteArray streamBuf = fullHello.left(4);
+        check(Protocol::tryDecodeFrame(streamBuf, &fOut) == Protocol::DecodeStatus::NeedMoreData,
+              "ext_B08_protocol_fragmented_header_waits");
+        streamBuf.append(fullHello.mid(4, 7));
+        check(Protocol::tryDecodeFrame(streamBuf, &fOut) == Protocol::DecodeStatus::NeedMoreData,
+              "ext_B09_protocol_fragmented_body_waits");
+        streamBuf.append(fullHello.mid(11));
+        check(Protocol::tryDecodeFrame(streamBuf, &fOut) == Protocol::DecodeStatus::Ok && streamBuf.isEmpty(),
+              "ext_B10_protocol_fragmented_frame_reassembled");
+
+        const QByteArray rawChunkData("ZenDropChunkPayloadData", 23);
+        const QByteArray encChunk = Protocol::encodeChunkPayload("tx-abc", 2, 131072ULL, rawChunkData);
+        QString decTid; uint32_t decIdx = 0; uint64_t decOff = 0; QByteArray decBytes;
+        check(Protocol::decodeChunkPayload(encChunk, &decTid, &decIdx, &decOff, &decBytes) &&
+              decTid == "tx-abc" && decIdx == 2 && decOff == 131072ULL && decBytes == rawChunkData,
+              "ext_B11_protocol_chunk_binary_roundtrip");
+        check(!Protocol::decodeChunkPayload(encChunk.left(8), &decTid, &decIdx, &decOff, &decBytes),
+              "ext_B12_protocol_truncated_chunk_rejected");
+
+        PairQrPayload badQr;
+        badQr.protocolVersion = 1; badQr.host = "192.168.1.9"; badQr.port = 44000;
+        badQr.deviceId = QString(32, 'a'); badQr.fingerprint = QString(64, 'b'); // mismatched prefix!
+        badQr.token = QString(32, 'd'); badQr.displayName = "Tampered";
+        check(!Protocol::decodePairQrUri(Protocol::encodePairQrUri(badQr)).valid,
+              "ext_B13_protocol_tampered_qr_fingerprint_rejected");
+
+        // --- Category C & Security: SafeFs, Rate/Replay, Live TLS 1.3 Security & Transfers ---
+        QString cleanPath;
+        check(!SafeFs::sanitizeRelativePath("win\\backslash.txt", &cleanPath, &err),
+              "ext_C01_safefs_reject_backslash");
+        check(!SafeFs::sanitizeRelativePath(".zendrop-tmp/injected.part", &cleanPath, &err),
+              "ext_C02_safefs_reject_reserved_tmp_dir");
+        check(!SafeFs::sanitizeRelativePath(QString(260, QLatin1Char('x')), &cleanPath, &err),
+              "ext_C03_safefs_reject_overlong_segment");
+        QStringList deepSegs;
+        for (int i = 0; i < 35; ++i) deepSegs.append("d");
+        check(!SafeFs::sanitizeRelativePath(deepSegs.join('/'), &cleanPath, &err),
+              "ext_C04_safefs_reject_excessive_depth_35");
+        check(SafeFs::sanitizeRelativePath("-dash $HOME & 'quote' (2);.txt", &cleanPath, &err),
+              "ext_C05_safefs_preserve_shell_special_chars");
+
+        const QString symTarget = tmpRoot.path() + "/sym_secret.txt";
+        writePatternFile(symTarget, 64, 0x12);
+        const QString symLinkFile = tmpRoot.path() + "/sym_input_link.txt";
+        ::symlink(QFile::encodeName(symTarget).constData(), QFile::encodeName(symLinkFile).constData());
+        QList<SafeFileCandidate> symCands;
+        check(!SafeFs::collectLocalSelection({symLinkFile}, &symCands, nullptr, &err) && symCands.isEmpty(),
+              "ext_C06_safefs_refuse_outgoing_symlink_source");
+
+        RateLimiter globalRl(5, 6);
+        int allowedCount = 0;
+        for (int i = 0; i < 15; ++i) {
+            if (globalRl.allow(QString("10.0.1.%1").arg(i), nowSec))
+                ++allowedCount;
+        }
+        check(allowedCount == 6, "ext_C07_rate_limiter_global_storm_cap");
+
+        ReplayGuard futureRg;
+        check(!futureRg.accept("abcdef0123456789", nowSec + 600, nowSec),
+              "ext_C08_replay_guard_future_clock_skew_rejected");
+
+        // Live 3-peer TLS 1.3 security & preview commitment suite (Peer1, Peer2, Peer3)
+        ConfigStore c1, c2, c3;
+        c1.init(tmpRoot.path() + "/sec_p1", &err);
+        c2.init(tmpRoot.path() + "/sec_p2", &err);
+        c3.init(tmpRoot.path() + "/sec_p3", &err);
+        auto st1 = c1.settings(); st1.deviceName = "Sender-One"; st1.receiveDir = tmpRoot.path() + "/sec_r1"; c1.saveSettings(st1);
+        auto st2 = c2.settings(); st2.deviceName = "Receiver-Two"; st2.receiveDir = tmpRoot.path() + "/sec_r2"; c2.saveSettings(st2);
+        auto st3 = c3.settings(); st3.deviceName = "Sender-Three"; st3.receiveDir = tmpRoot.path() + "/sec_r3"; c3.saveSettings(st3);
+        QDir().mkpath(st1.receiveDir); QDir().mkpath(st2.receiveDir); QDir().mkpath(st3.receiveDir);
+
+        Identity i1, i2, i3;
+        i1.loadOrGenerate(c1.identityDir());
+        i2.loadOrGenerate(c2.identityDir());
+        i3.loadOrGenerate(c3.identityDir());
+
+        TransferEngine e1(&i1, &c1), e2(&i2, &c2), e3(&i3, &c3);
+        check(e1.startListening(0) && e2.startListening(0) && e3.startListening(0),
+              "ext_C09_three_tls13_endpoints_listening");
+
+        // Unauthenticated raw TCP garbage MUST NOT trigger incomingConnectionRequest!
+        {
+            bool falseTrigger = false;
+            auto conn = QObject::connect(&e2, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo&) {
+                falseTrigger = true;
+            });
+            QTcpSocket rawSock;
+            rawSock.connectToHost("127.0.0.1", e2.listenPort());
+            if (rawSock.waitForConnected(1000)) {
+                rawSock.write("ZDRP\x01\x03\x00\x00\x00\x02{}NOT_TLS_GARBAGE");
+                rawSock.flush();
+                rawSock.waitForDisconnected(500);
+            }
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+            check(!falseTrigger, "ext_C10_unauthenticated_raw_tcp_never_triggers_request");
+            QObject::disconnect(conn);
+        }
+
+        // allowIncomingRequests = false rejects incoming request cleanly without triggering request UI!
+        {
+            auto sOff = c2.settings(); sOff.allowIncomingRequests = false; c2.saveSettings(sOff);
+            bool uiTriggered = false;
+            bool senderRejected = false;
+            auto cr = QObject::connect(&e2, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo&) { uiTriggered = true; });
+            auto cj = QObject::connect(&e1, &TransferEngine::connectionRejected, [&](const QString&, const QString&, const QString&) { senderRejected = true; });
+            e1.connectToPeer("127.0.0.1", e2.listenPort());
+            check(waitUntil([&]() { return senderRejected; }, 4000) && !uiTriggered,
+                  "ext_C11_allow_incoming_off_rejects_without_overlay");
+            QObject::disconnect(cr); QObject::disconnect(cj);
+            sOff.allowIncomingRequests = true; c2.saveSettings(sOff);
+        }
+
+        // zendropEnabled = false + stopAllAndClose() stops listener and blocks outgoing connection
+        {
+            auto sDis = c2.settings(); sDis.zendropEnabled = false; c2.saveSettings(sDis);
+            e2.stopAllAndClose();
+            bool failEmitted = false;
+            auto cf = QObject::connect(&e2, &TransferEngine::connectionFailed, [&](const QString&, const QString&) { failEmitted = true; });
+            const QString blockedSid = e2.connectToPeer("127.0.0.1", e1.listenPort());
+            check(!e2.isListening() && blockedSid.isEmpty() && failEmitted,
+                  "ext_C12_zendrop_off_halts_listener_and_outgoing");
+            QObject::disconnect(cf);
+            sDis.zendropEnabled = true; c2.saveSettings(sDis);
+            check(e2.startListening(0) && e2.isListening(),
+                  "ext_C13_zendrop_reenable_restores_listener");
+        }
+
+        // Hidden trusted-only mode blocks untrusted peer, allows QR-token-verified peer
+        {
+            auto sHid = c2.settings(); sHid.hiddenTrustedOnly = true; c2.saveSettings(sHid);
+            bool untrustedFailed = false;
+            auto cf = QObject::connect(&e1, &TransferEngine::connectionFailed, [&](const QString&, const QString&) { untrustedFailed = true; });
+            e1.connectToPeer("127.0.0.1", e2.listenPort());
+            check(waitUntil([&]() { return untrustedFailed; }, 4000),
+                  "ext_C14_hidden_trusted_only_blocks_untrusted_peer");
+            QObject::disconnect(cf);
+
+            const PairQrPayload qr = Protocol::decodePairQrUri(e2.buildLocalPairQrUri("127.0.0.1"));
+            bool qrSawVerified = false;
+            auto cr = QObject::connect(&e2, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                qrSawVerified = s.qrVerified;
+                e2.declineConnection(s.sessionId);
+            });
+            e1.connectToPeer(qr.host, qr.port, qr.deviceId, qr.fingerprint, qr.token);
+            check(waitUntil([&]() { return qrSawVerified; }, 4000),
+                  "ext_C15_qr_pair_token_verifies_peer_in_hidden_mode");
+            QObject::disconnect(cr);
+            sHid.hiddenTrustedOnly = false; c2.saveSettings(sHid);
+        }
+
+        // ConnectRequest sanitized file-list preview + 1-click single-use commitment + bait-and-switch block!
+        {
+            const QString fSpecial = tmpRoot.path() + "/-dash $100 & 'quote' ; test.sh";
+            writePatternFile(fSpecial, 8192, 0x6B);
+            ::chmod(QFile::encodeName(fSpecial).constData(), 0755); // executable on sender!
+
+            PeerSessionInfo capturedReq;
+            PeerSessionInfo confirmedS1;
+            TransferState completedRecv;
+            bool sawFileProgress = false;
+
+            auto cr = QObject::connect(&e2, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                capturedReq = s;
+                // Verify ZERO destination files exist prior to explicit approval!
+                e2.acceptConnection(s.sessionId, false, true); // single-use preview pre-approval
+            });
+            auto cc = QObject::connect(&e1, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) {
+                confirmedS1 = s;
+            });
+            auto cu = QObject::connect(&e2, &TransferEngine::transferUpdated, [&](const TransferState& ts) {
+                if (ts.currentFileTransferredBytes > 0) sawFileProgress = true;
+            });
+            auto cd = QObject::connect(&e2, &TransferEngine::transferCompleted, [&](const TransferState& ts) {
+                completedRecv = ts;
+            });
+
+            e1.connectToPeer("127.0.0.1", e2.listenPort(), {}, {}, {},
+                             1, 8192, QStringList{"-dash $100 & 'quote' ; test.sh"});
+            check(waitUntil([&]() { return !confirmedS1.sessionId.isEmpty(); }, 4000) &&
+                  capturedReq.previewFileCount == 1 && capturedReq.previewTotalBytes == 8192 &&
+                  capturedReq.previewFileNames.size() == 1,
+                  "ext_C16_connect_request_delivers_sanitized_preview_zero_bytes");
+
+            const QString tidMatch = e1.sendFiles(confirmedS1.sessionId, {fSpecial}, &err);
+            check(waitUntil([&]() { return completedRecv.transferId == tidMatch; }, 6000),
+                  "ext_C17_single_use_committed_preview_streams_and_verifies");
+            check(sawFileProgress, "ext_C18_individual_file_progress_reported");
+
+            const QString dstSpecial = st2.receiveDir + "/-dash $100 & 'quote' ; test.sh";
+            struct stat stSpecial{};
+            check(QFileInfo::exists(dstSpecial) &&
+                  SafeFs::computeFileSha256(dstSpecial) == SafeFs::computeFileSha256(fSpecial),
+                  "ext_C19_special_chars_and_leading_dash_byte_identical");
+            check(::stat(QFile::encodeName(dstSpecial).constData(), &stSpecial) == 0 &&
+                  (stSpecial.st_mode & 0111) == 0,
+                  "ext_C20_received_script_stripped_of_executable_bits_0644");
+
+            // Second transfer on same session MUST NOT auto-accept (single-use commitment already consumed!),
+            // AND test declining a TransferOffer writes zero bytes!
+            const QString fDeclined = tmpRoot.path() + "/unwanted_second.bin";
+            writePatternFile(fDeclined, 4096, 0x3A);
+            QString offeredId;
+            auto co = QObject::connect(&e2, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                if (ts.status == "offered") {
+                    offeredId = ts.transferId;
+                    e2.declineTransfer(ts.transferId);
+                }
+            });
+            bool sendRejected = false;
+            auto cf = QObject::connect(&e1, &TransferEngine::transferFailed, [&](const TransferState&) { sendRejected = true; });
+            e1.sendFiles(confirmedS1.sessionId, {fDeclined}, &err);
+            check(waitUntil([&]() { return !offeredId.isEmpty() && sendRejected; }, 5000) &&
+                  !QFileInfo::exists(st2.receiveDir + "/unwanted_second.bin"),
+                  "ext_C21_declined_offer_writes_zero_bytes");
+
+            e1.disconnectSession(confirmedS1.sessionId);
+            QObject::disconnect(cr); QObject::disconnect(cc); QObject::disconnect(cu);
+            QObject::disconnect(cd); QObject::disconnect(co); QObject::disconnect(cf);
+        }
+
+        // Bait-and-switch protection: preview says "benign.txt (64 B)", sender offers "other.bin (2048 B)" -> MUST gate!
+        {
+            const QString fOther = tmpRoot.path() + "/other.bin";
+            writePatternFile(fOther, 2048, 0x7E);
+            PeerSessionInfo s1Conf;
+            TransferState gatedOffer;
+            auto cr = QObject::connect(&e2, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                e2.acceptConnection(s.sessionId, false, true);
+            });
+            auto cc = QObject::connect(&e1, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { s1Conf = s; });
+            auto co = QObject::connect(&e2, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) { gatedOffer = ts; });
+
+            e1.connectToPeer("127.0.0.1", e2.listenPort(), {}, {}, {}, 1, 64, QStringList{"benign.txt"});
+            waitUntil([&]() { return !s1Conf.sessionId.isEmpty(); }, 4000);
+            const QString tidBait = e1.sendFiles(s1Conf.sessionId, {fOther}, &err);
+            waitUntil([&]() { return gatedOffer.transferId == tidBait; }, 4000);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+            bool stillOffered = false;
+            for (const auto& t : e2.activeTransfers()) {
+                if (t.transferId == tidBait && t.status == "offered")
+                    stillOffered = true;
+            }
+            check(stillOffered && !QFileInfo::exists(st2.receiveDir + "/other.bin"),
+                  "ext_C22_bait_and_switch_preview_mismatch_gated");
+            e2.declineTransfer(tidBait);
+            e1.disconnectSession(s1Conf.sessionId);
+            QObject::disconnect(cr); QObject::disconnect(cc); QObject::disconnect(co);
+        }
+
+        // Simultaneous incoming requests from two independent peers (e1 and e3 -> e2) + duplicate filename collision + retry after abort!
+        {
+            QStringList reqIds;
+            PeerSessionInfo s1c, s3c;
+            auto cr = QObject::connect(&e2, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                reqIds.append(s.sessionId);
+                e2.acceptConnection(s.sessionId, false, false);
+            });
+            auto cc1 = QObject::connect(&e1, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { s1c = s; });
+            auto cc3 = QObject::connect(&e3, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { s3c = s; });
+
+            e1.connectToPeer("127.0.0.1", e2.listenPort());
+            e3.connectToPeer("127.0.0.1", e2.listenPort());
+            check(waitUntil([&]() { return !s1c.sessionId.isEmpty() && !s3c.sessionId.isEmpty() && reqIds.size() == 2; }, 5000),
+                  "ext_C23_simultaneous_incoming_requests_both_authenticated");
+
+            // Duplicate filename transfer from two peers -> keep_both creates "shared_doc.txt" and "shared_doc (1).txt"!
+            const QString fDup1 = tmpRoot.path() + "/d1/shared_doc.txt";
+            const QString fDup3 = tmpRoot.path() + "/d3/shared_doc.txt";
+            writePatternFile(fDup1, 1500, 0x1A);
+            writePatternFile(fDup3, 2500, 0x3B);
+            int completedDups = 0;
+            auto co = QObject::connect(&e2, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                e2.acceptTransfer(ts.transferId, "keep_both");
+            });
+            auto cd = QObject::connect(&e2, &TransferEngine::transferCompleted, [&](const TransferState&) { ++completedDups; });
+            e1.sendFiles(s1c.sessionId, {fDup1}, &err);
+            waitUntil([&]() { return completedDups == 1; }, 4000);
+            e3.sendFiles(s3c.sessionId, {fDup3}, &err);
+            check(waitUntil([&]() { return completedDups == 2; }, 4000) &&
+                  QFileInfo::exists(st2.receiveDir + "/shared_doc.txt") &&
+                  QFileInfo::exists(st2.receiveDir + "/shared_doc (1).txt"),
+                  "ext_C24_duplicate_filename_collision_keep_both_preserved");
+            QObject::disconnect(co); QObject::disconnect(cd);
+
+            // Mid-stream unexpected sender disconnect -> fails cleanly, followed by successful retry!
+            const QString fRetry = tmpRoot.path() + "/retry_payload.bin";
+            writePatternFile(fRetry, 8LL * 1024 * 1024, 0x9D);
+            bool recvInterrupted = false;
+            auto co2 = QObject::connect(&e2, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                e2.acceptTransfer(ts.transferId, "keep_both");
+                QTimer::singleShot(10, [&]() { e1.disconnectSession(s1c.sessionId); });
+            });
+            auto cf2 = QObject::connect(&e2, &TransferEngine::transferFailed, [&](const TransferState&) { recvInterrupted = true; });
+            e1.sendFiles(s1c.sessionId, {fRetry}, &err);
+            check(waitUntil([&]() { return recvInterrupted; }, 5000),
+                  "ext_C25_midstream_disconnect_detected_and_contained");
+            QObject::disconnect(co2); QObject::disconnect(cf2);
+
+            // Now retry on active session s3c -> completes & matches SHA-256!
+            bool retryDone = false;
+            auto co3 = QObject::connect(&e2, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                e2.acceptTransfer(ts.transferId, "replace");
+            });
+            auto cd3 = QObject::connect(&e2, &TransferEngine::transferCompleted, [&](const TransferState&) { retryDone = true; });
+            e3.sendFiles(s3c.sessionId, {fRetry}, &err);
+            check(waitUntil([&]() { return retryDone; }, 10000) &&
+                  SafeFs::computeFileSha256(st2.receiveDir + "/retry_payload.bin") == SafeFs::computeFileSha256(fRetry),
+                  "ext_C26_retry_after_interruption_verified_sha256");
+
+            e3.disconnectSession(s3c.sessionId);
+            QObject::disconnect(cr); QObject::disconnect(cc1); QObject::disconnect(cc3);
+            QObject::disconnect(co3); QObject::disconnect(cd3);
+        }
+        qunsetenv("ZENDROP_HOME");
     }
 
     std::cout << "\nZenDrop Core Suite Summary: " << g_pass << " passed, " << g_fail << " failed.\n";

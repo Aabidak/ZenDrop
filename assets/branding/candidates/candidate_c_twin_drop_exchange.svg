@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGlassC" gradientUnits="userSpaceOnUse" x1="64" y1="36" x2="448" y2="476">
+      <stop offset="0%" stop-color="#0F2438"/>
+      <stop offset="100%" stop-color="#07121D"/>
+    </linearGradient>
+    <linearGradient id="arcTopC" gradientUnits="userSpaceOnUse" x1="136" y1="136" x2="370" y2="256">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="arcBotC" gradientUnits="userSpaceOnUse" x1="376" y1="376" x2="142" y2="256">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="coreDropC" gradientUnits="userSpaceOnUse" x1="226" y1="186" x2="288" y2="318">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="55%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="28" y="28" width="456" height="456" rx="108" ry="108" fill="url(#bgGlassC)"/>
+  <rect x="30" y="30" width="452" height="452" rx="106" ry="106" fill="none" stroke="#7DD3FC" stroke-opacity="0.26" stroke-width="4"/>
+
+  <!-- Upper fluid exchange arc -->
+  <path d="M 136 256 C 136 184, 192 132, 264 132 C 308 132, 344 154, 366 188"
+        fill="none" stroke="url(#arcTopC)" stroke-width="28" stroke-linecap="round"/>
+
+  <!-- Lower fluid exchange arc -->
+  <path d="M 376 256 C 376 328, 320 380, 248 380 C 204 380, 168 358, 146 324"
+        fill="none" stroke="url(#arcBotC)" stroke-width="28" stroke-linecap="round"/>
+
+  <!-- Central luminous water droplet core -->
+  <path d="M 256 188 C 256 188, 208 244, 208 274 C 208 300.5, 229.5 322, 256 322 C 282.5 322, 304 300.5, 304 274 C 304 244, 256 188, 256 188 Z"
+        fill="url(#coreDropC)"/>
+</svg>

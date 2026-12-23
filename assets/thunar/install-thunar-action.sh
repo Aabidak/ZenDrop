@@ -37,12 +37,12 @@ for act in list(root.findall("action")):
         root.remove(act)
 
 action = ET.SubElement(root, "action")
-ET.SubElement(action, "icon").text = "zendrop"
+ET.SubElement(action, "icon").text = "io.github.zendrop.ZenDrop"
 ET.SubElement(action, "name").text = "Send Nearby with ZenDrop"
 ET.SubElement(action, "submenu").text = ""
 ET.SubElement(action, "unique-id").text = "zendrop-send-nearby"
-# Pass selected files safely as structured argv (%F) without shell interpolation
-ET.SubElement(action, "command").text = f"{zendrop_bin} %F"
+# Pass selected files safely after POSIX '--' as structured argv (%F) without shell interpolation
+ET.SubElement(action, "command").text = f"{zendrop_bin} send -- %F"
 ET.SubElement(action, "description").text = "Share selected files or folders securely over local network with ZenDrop"
 ET.SubElement(action, "range").text = "*"
 ET.SubElement(action, "patterns").text = "*"

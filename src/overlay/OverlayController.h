@@ -8,10 +8,12 @@
 #include <QColor>
 #include <QElapsedTimer>
 #include <QList>
+#include <QLocalSocket>
 #include <QObject>
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QString>
+#include <QStringList>
 
 namespace zendrop {
 
@@ -26,6 +28,7 @@ struct OverlayMetrics {
     double p99FrameMs = 0.0;
     double maxFrameMs = 0.0;
     double captureMs = 0.0;
+    double firstFrameLatencyMs = 0.0;
     double cpuSyncMedianMs = 0.0;
     double gpuRenderMedianMs = 0.0;
     double waveDurationMs = 0.0;
@@ -48,11 +51,18 @@ public:
                       QObject* parent = nullptr);
     ~OverlayController() override;
 
+    void attachQmlEngine(QQmlEngine* engine);
+    bool hasQmlEngine() const { return m_engine != nullptr; }
+
     bool showIncomingRequest(const QString& sessionId,
                              const QString& senderName,
-                             const QString& avatarId,
+                             const QString& shortFingerprint,
+                             const QString& authStatusText,
                              const QString& sasCode,
                              bool verified,
+                             int fileCount,
+                             const QString& totalSizeText,
+                             const QStringList& filePreviewNames,
                              const QString& description);
     bool showConnectionConfirmed(const QString& peerName);
     bool showTransferComplete(const QString& summary);
@@ -79,8 +89,13 @@ private:
         QString sessionId;
         QString title;
         QString subtitle;
+        QString shortFingerprint;
+        QString authStatusText;
         QString sasCode;
         bool verified = false;
+        int fileCount = 0;
+        QString totalSizeText;
+        QStringList filePreviewNames;
         bool interactive = false;
         int freezeAtMs = -1;
     };
@@ -89,6 +104,8 @@ private:
     bool enqueueOrLaunchWave(const QueuedWaveSpec& spec);
     bool launchWaveOverlayNow(const QueuedWaveSpec& spec);
     QList<QScreen*> targetScreens() const;
+    void startWindowChangeSafetyWatch();
+    void stopWindowChangeSafetyWatch();
     void destroyWaveWindowsNow();
     void destroyAllWindowsNow();
 
@@ -100,11 +117,15 @@ private:
 
     QList<QQuickWindow*> m_waveWindows;
     QQuickWindow* m_cardWindow = nullptr;
+    QLocalSocket* m_hyprEventSocket = nullptr;
+    QByteArray m_hyprEventBuf;
     int m_snapshotEpoch = 0;
     int m_activeMode = -1;
     bool m_wavePhaseActive = false;
+    bool m_firstFrameRecorded = false;
     double m_recordedWaveMs = 0.0;
     double m_activeCaptureMs = 0.0;
+    double m_activeFirstFrameMs = 0.0;
     double m_activeRefreshHz = 60.0;
     QString m_activePresetName;
     QString m_activeAdapterName;

@@ -13,12 +13,15 @@
 #include <QIcon>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPixmapCache>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QTimer>
 #include <iostream>
+#include <malloc.h>
+#include <memory>
 
 using namespace zendrop;
 
@@ -32,15 +35,23 @@ int main(int argc, char* argv[]) {
         return CliHandler::run(argc, argv);
     }
 
-    // Collect any files/folders passed via Thunar (`zendrop %F`) or `zendrop send <paths>`
+    // Collect any files/folders passed via Thunar (`zendrop send -- %F`), `.desktop` (`zendrop -- %F`), or CLI
     QStringList initialPaths;
     bool startInBackground = false;
+    bool afterEndOfOptions = false;
     int previewWaveMode = -1;
     int previewFreezeMs = -1;
     int initialTab = -1;
     for (int i = 1; i < rawArgs.size(); ++i) {
         const QString& a = rawArgs[i];
-        if (a == QLatin1String("--background")) {
+        if (afterEndOfOptions) {
+            if (!a.isEmpty())
+                initialPaths.append(a);
+            continue;
+        }
+        if (a == QLatin1String("--")) {
+            afterEndOfOptions = true;
+        } else if (a == QLatin1String("--background")) {
             startInBackground = true;
         } else if (a == QLatin1String("--preview-wave") && i + 1 < rawArgs.size()) {
             previewWaveMode = rawArgs[++i].toInt();
@@ -55,7 +66,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // Single-instance handoff: forward files or activate existing running window without duplicate listeners!
+    // Single-instance handoff: forward files or activate existing running instance without duplicate listeners!
     if (previewWaveMode < 0 && initialTab < 0) {
         QJsonObject cmd;
         if (!initialPaths.isEmpty()) {
@@ -63,6 +74,8 @@ int main(int argc, char* argv[]) {
             for (const QString& p : initialPaths) arr.append(p);
             cmd[QStringLiteral("action")] = QStringLiteral("send");
             cmd[QStringLiteral("paths")] = arr;
+        } else if (startInBackground) {
+            cmd[QStringLiteral("action")] = QStringLiteral("status");
         } else {
             cmd[QStringLiteral("action")] = QStringLiteral("activate");
         }
@@ -71,8 +84,15 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // Minimize retained CPU image copies & avoid loading external Kvantum widget SVG themes just for tray QMenu
+    if (qEnvironmentVariableIsEmpty("QSG_TRANSIENT_IMAGES"))
+        qputenv("QSG_TRANSIENT_IMAGES", "1");
+    qunsetenv("QT_STYLE_OVERRIDE");
+
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QApplication::setStyle(QStringLiteral("Fusion"));
     QApplication app(argc, argv);
+    QPixmapCache::setCacheLimit(2048);
     app.setApplicationName(QStringLiteral("ZenDrop"));
     app.setApplicationDisplayName(QStringLiteral("ZenDrop"));
     app.setApplicationVersion(QStringLiteral("1.0.0"));
@@ -86,6 +106,12 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    const AppSettings cfg = config.settings();
+    // Section 5.D: A fully disabled ZenDrop installation should not retain unnecessary background processes
+    if (startInBackground && previewWaveMode < 0 && (!cfg.zendropEnabled || !cfg.backgroundReceiving)) {
+        return 0;
+    }
+
     Identity identity;
     if (!identity.loadOrGenerate(config.identityDir(), &err)) {
         std::cerr << "ZenDrop identity error: " << err.toStdString() << "\n";
@@ -95,55 +121,60 @@ int main(int argc, char* argv[]) {
     const RuntimeEnvironment env = EnvironmentDetector::detect(true);
 
     TransferEngine transferEngine(&identity, &config);
-    if (!transferEngine.startListening(config.settings().listenPort, &err)) {
-        std::cerr << "ZenDrop listen warning: " << err.toStdString() << "\n";
-    }
-
     DiscoveryService discovery;
-    const AppSettings cfg = config.settings();
-    discovery.configure(identity.deviceId(), cfg.deviceName, cfg.avatarId, transferEngine.listenPort(), cfg.preferredInterface);
-    discovery.startBrowsing();
-    if (cfg.onboardingCompleted && cfg.discoverable && !cfg.hiddenTrustedOnly)
-        discovery.setDiscoverable(true);
-
     CaelestiaThemeAdapter caelestiaTheme;
-    QQmlApplicationEngine qmlEngine;
-    OverlayController overlayController(&qmlEngine, &config, &caelestiaTheme, env);
+    OverlayController overlayController(nullptr, &config, &caelestiaTheme, env);
     AppController controller(&identity, &config, &discovery, &transferEngine, &caelestiaTheme, &overlayController, env);
+
+    // Apply initial network policy (honours zendropEnabled, discoverable, allowIncomingRequests)
+    controller.applyRuntimeNetworkPolicy();
+
+    std::unique_ptr<QQmlApplicationEngine> qmlEngine;
+    QQuickWindow* mainWindow = nullptr;
+
+    auto ensureUiLoaded = [&]() -> QWindow* {
+        if (qmlEngine)
+            return mainWindow;
+        qmlEngine = std::make_unique<QQmlApplicationEngine>();
+        overlayController.attachQmlEngine(qmlEngine.get());
+        qmlEngine->rootContext()->setContextProperty(QStringLiteral("App"), &controller);
+        qmlEngine->rootContext()->setContextProperty(QStringLiteral("StartHidden"), startInBackground && config.settings().backgroundReceiving);
+        qmlEngine->load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
+        if (!qmlEngine->rootObjects().isEmpty()) {
+            mainWindow = qobject_cast<QQuickWindow*>(qmlEngine->rootObjects().first());
+            controller.attachMainWindow(mainWindow);
+        }
+        return mainWindow;
+    };
+    controller.setUiLoaderCallback(ensureUiLoaded);
 
     SingleInstance singleInst;
     singleInst.startListening();
     singleInst.setStatusProvider([&controller]() { return controller.liveStatusJson(); });
     QObject::connect(&singleInst, &SingleInstance::sendFilesRequested, &controller, &AppController::preloadSharedPaths);
-
-    if (!initialPaths.isEmpty())
-        controller.preloadSharedPaths(initialPaths);
+    QObject::connect(&singleInst, &SingleInstance::activateRequested, &controller, &AppController::showMainWindow);
 
     app.setQuitOnLastWindowClosed(!cfg.backgroundReceiving);
     QObject::connect(&controller, &AppController::settingsChanged, &app, [&]() {
         app.setQuitOnLastWindowClosed(!config.settings().backgroundReceiving);
     });
 
-    qmlEngine.rootContext()->setContextProperty(QStringLiteral("App"), &controller);
-    qmlEngine.rootContext()->setContextProperty(QStringLiteral("StartHidden"), startInBackground && cfg.backgroundReceiving);
-    qmlEngine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
-    if (qmlEngine.rootObjects().isEmpty()) {
-        std::cerr << "Failed to load ZenDrop UI.\n";
-        return 1;
-    }
+    // Setup lightweight system tray (works both before and after lazy QML initialization!)
+    controller.setupTray(nullptr);
 
-    auto* mainWindow = qobject_cast<QQuickWindow*>(qmlEngine.rootObjects().first());
-    if (mainWindow) {
-        controller.setupTray(mainWindow);
-        if (startInBackground && cfg.backgroundReceiving) {
-            mainWindow->hide();
+    const bool deferQmlForBackground = startInBackground && cfg.backgroundReceiving &&
+                                       initialPaths.isEmpty() && previewWaveMode < 0 && initialTab < 0;
+
+    if (!deferQmlForBackground) {
+        if (!ensureUiLoaded()) {
+            std::cerr << "Failed to load ZenDrop UI.\n";
+            return 1;
         }
-        QObject::connect(&singleInst, &SingleInstance::activateRequested, mainWindow, [mainWindow]() {
-            mainWindow->show();
-            mainWindow->raise();
-            mainWindow->requestActivate();
-        });
     }
+    ::malloc_trim(0);
+
+    if (!initialPaths.isEmpty())
+        controller.preloadSharedPaths(initialPaths);
 
     if (initialTab >= 0) {
         QTimer::singleShot(150, &controller, [&controller, initialTab]() {
@@ -152,12 +183,13 @@ int main(int argc, char* argv[]) {
     }
 
     if (previewWaveMode >= 0) {
-        QObject::connect(&overlayController, &OverlayController::overlayFinished, &app, [](const OverlayMetrics& m) {
+        QObject::connect(&overlayController, &OverlayController::overlayFinished, &app, [&app, previewFreezeMs](const OverlayMetrics& m) {
             std::cout << "{\"overlayMetrics\":{\"adapter\":\"" << m.adapterUsed.toStdString()
                       << "\",\"blurMode\":\"" << m.blurMode.toStdString()
                       << "\",\"preset\":\"" << m.presetUsed.toStdString()
                       << "\",\"refreshHz\":" << m.displayRefreshHz
                       << ",\"captureMs\":" << m.captureMs
+                      << ",\"firstFrameLatencyMs\":" << m.firstFrameLatencyMs
                       << ",\"frames\":" << m.frameCount
                       << ",\"droppedFrames\":" << m.droppedFrames
                       << ",\"droppedFramePct\":" << m.droppedFramePct
@@ -173,6 +205,9 @@ int main(int argc, char* argv[]) {
                       << ",\"coalesced\":" << m.coalescedEvents
                       << ",\"suppressed\":" << (m.suppressed ? "true" : "false")
                       << "}}\n" << std::flush;
+            if (previewFreezeMs < 0) {
+                QTimer::singleShot(20, &app, &QCoreApplication::quit);
+            }
         });
         QTimer::singleShot(250, &controller, [&controller, previewWaveMode, previewFreezeMs]() {
             controller.previewFluidWave(previewWaveMode, previewFreezeMs);

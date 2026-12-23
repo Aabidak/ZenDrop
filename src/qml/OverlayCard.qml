@@ -7,24 +7,31 @@ Window {
     visible: false
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-    width: interactiveCard ? 392 : 352
+    width: interactiveCard ? 404 : 356
     height: cardBox.implicitHeight + 12
 
     property int waveMode: 0
     property string sessionId: ""
     property string headline: "Nearby Device"
     property string detailText: ""
+    property string shortFingerprint: ""
+    property string authStatusText: ""
     property string sasCode: ""
     property bool peerVerified: false
+    property int fileCount: 0
+    property string totalSizeText: ""
+    property var filePreviewNames: []
     property bool interactiveCard: false
     property bool reducedMotion: false
     property real totalDurationSec: 2.05
     property real revealDelayMs: 1640
     property real freezeAtSec: -1.0
-    property color accentPrimary: "#2ed8a3"
-    property color accentSecondary: "#6ee7b7"
-    property color cardSurface: "#151d23"
-    property color cardText: "#eef4f6"
+    property color accentPrimary: "#38bdf8"
+    property color accentSecondary: "#7dd3fc"
+    property color cardSurface: "#101923"
+    property color cardText: "#eef5fa"
+
+    readonly property bool isDarkCard: (cardSurface.r * 0.299 + cardSurface.g * 0.587 + cardSurface.b * 0.114) < 0.5
 
     property real revealProgress: 0.0
     property bool trustChecked: false
@@ -50,6 +57,7 @@ Window {
     onVisibleChanged: {
         if (visible) {
             dismissing = false
+            trustChecked = false
             if (freezeAtSec >= 0.0) {
                 const dur = Math.max(0.6, totalDurationSec)
                 revealProgress = smoother(dur * 0.80, dur * 0.985, freezeAtSec)
@@ -82,7 +90,7 @@ Window {
         property: "revealProgress"
         from: 0.0
         to: 1.0
-        duration: 360
+        duration: 340
         easing.type: Easing.OutCubic
         onFinished: {
             if (!cardWin.interactiveCard && !cardWin.dismissing)
@@ -92,7 +100,7 @@ Window {
 
     Timer {
         id: passiveHoldTimer
-        interval: cardWin.waveMode === 1 ? 1050 : 900
+        interval: cardWin.waveMode === 1 ? 1150 : 1000
         repeat: false
         onTriggered: cardWin.dismiss()
     }
@@ -109,7 +117,7 @@ Window {
         target: cardWin
         property: "revealProgress"
         to: 0.0
-        duration: cardWin.reducedMotion ? 1 : 240
+        duration: cardWin.reducedMotion ? 1 : 220
         easing.type: Easing.InOutCubic
         onFinished: cardWin.finished()
     }
@@ -125,65 +133,58 @@ Window {
             }
         }
 
-        // Minimal reduced-motion accent bar on right edge of card
+        Keys.onReturnPressed: {
+            if (cardWin.interactiveCard && !cardWin.dismissing) {
+                cardWin.accepted(cardWin.sessionId, cardWin.trustChecked || cardWin.peerVerified)
+                cardWin.dismiss()
+            }
+        }
+
         Rectangle {
             id: cardBox
             visible: cardWin.revealProgress > 0.005
             width: parent.width - 8
             implicitHeight: cardCol.implicitHeight + 36
             height: implicitHeight
-            x: 4 + (1.0 - cardWin.revealProgress) * 22
+            x: 4 + (1.0 - cardWin.revealProgress) * 18
             y: 4
             opacity: cardWin.revealProgress
-            scale: 0.97 + 0.03 * cardWin.revealProgress
+            scale: 0.975 + 0.025 * cardWin.revealProgress
             transformOrigin: Item.TopRight
-            radius: 18
+            radius: 16
             color: cardWin.cardSurface
-            border.width: 1.5
-            border.color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.62)
+            border.width: 1
+            border.color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, cardWin.isDarkCard ? 0.44 : 0.32)
 
+            // Subtle 1px top liquid-glass rim highlight
             Rectangle {
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.margins: 1
-                height: 2
-                radius: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.35; color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.85) }
-                    GradientStop { position: 0.72; color: Qt.rgba(cardWin.accentSecondary.r, cardWin.accentSecondary.g, cardWin.accentSecondary.b, 0.70) }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                anchors.topMargin: 1
+                height: 1
+                color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.50)
             }
 
             ColumnLayout {
                 id: cardCol
                 anchors.fill: parent
                 anchors.margins: 18
-                spacing: 12
+                spacing: 11
 
+                // Header: ZenDrop Icon + Sender Identity + Authentication Status
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
 
-                    Rectangle {
+                    Image {
                         width: 40
                         height: 40
-                        radius: 12
-                        color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.18)
-                        border.width: 1
-                        border.color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.45)
-
-                        Image {
-                            anchors.centerIn: parent
-                            width: 22
-                            height: 22
-                            source: "qrc:/icons/zendrop.svg"
-                            sourceSize: Qt.size(44, 44)
-                            smooth: true
-                        }
+                        source: cardWin.isDarkCard ? "qrc:/icons/zendrop-dark.svg" : "qrc:/icons/zendrop-light.svg"
+                        sourceSize: Qt.size(80, 80)
+                        smooth: true
                     }
 
                     ColumnLayout {
@@ -204,28 +205,37 @@ Window {
                             }
 
                             Rectangle {
-                                visible: cardWin.interactiveCard
-                                radius: 99
+                                visible: cardWin.interactiveCard || cardWin.authStatusText.length > 0
+                                radius: 6
                                 color: cardWin.peerVerified
-                                       ? Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.22)
-                                       : Qt.rgba(0.96, 0.62, 0.04, 0.20)
-                                implicitWidth: statusLbl.implicitWidth + 14
+                                       ? Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.16)
+                                       : Qt.rgba(0.96, 0.62, 0.04, 0.16)
+                                border.width: 1
+                                border.color: cardWin.peerVerified
+                                              ? Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.36)
+                                              : Qt.rgba(0.96, 0.62, 0.04, 0.38)
+                                implicitWidth: statusLbl.implicitWidth + 12
                                 implicitHeight: 20
 
                                 Text {
                                     id: statusLbl
                                     anchors.centerIn: parent
-                                    text: cardWin.peerVerified ? "Verified" : "Unverified"
+                                    text: cardWin.authStatusText.length > 0
+                                          ? cardWin.authStatusText
+                                          : (cardWin.peerVerified ? "Trusted" : "Unverified")
                                     font.pixelSize: 10
                                     font.weight: Font.DemiBold
-                                    color: cardWin.peerVerified ? cardWin.accentPrimary : "#fbbf24"
+                                    color: cardWin.peerVerified ? cardWin.accentPrimary : "#f59e0b"
                                 }
                             }
                         }
 
                         Text {
-                            text: cardWin.detailText
-                            color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.76)
+                            text: cardWin.fileCount > 0
+                                  ? (cardWin.fileCount + (cardWin.fileCount === 1 ? " file" : " files") + " · " + cardWin.totalSizeText +
+                                     (cardWin.shortFingerprint.length > 0 ? (" · " + cardWin.shortFingerprint.slice(0, 9)) : ""))
+                                  : cardWin.detailText
+                            color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.74)
                             font.pixelSize: 12
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -233,14 +243,53 @@ Window {
                     }
                 }
 
+                // Accessible File-List Preview (when sender staged files; metadata only, zero file bytes sent)
+                Rectangle {
+                    visible: cardWin.interactiveCard && cardWin.filePreviewNames && cardWin.filePreviewNames.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: Math.min(92, previewListCol.implicitHeight + 14)
+                    radius: 9
+                    color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.045)
+                    border.width: 1
+                    border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.09)
+
+                    ColumnLayout {
+                        id: previewListCol
+                        anchors.fill: parent
+                        anchors.margins: 7
+                        spacing: 2
+
+                        Repeater {
+                            model: cardWin.filePreviewNames ? cardWin.filePreviewNames.slice(0, 4) : []
+                            delegate: Text {
+                                required property string modelData
+                                text: modelData
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.88)
+                                elide: Text.ElideMiddle
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        Text {
+                            visible: cardWin.fileCount > 4
+                            text: "+" + (cardWin.fileCount - 4) + " more file(s)"
+                            font.pixelSize: 10
+                            color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.60)
+                        }
+                    }
+                }
+
+                // TLS 1.3 RFC 8446 Exporter Security Confirmation Code
                 Rectangle {
                     visible: cardWin.interactiveCard && cardWin.sasCode.length > 0
                     Layout.fillWidth: true
-                    implicitHeight: 38
-                    radius: 10
-                    color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.06)
+                    implicitHeight: 36
+                    radius: 9
+                    color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.05)
                     border.width: 1
-                    border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.12)
+                    border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.11)
 
                     RowLayout {
                         anchors.fill: parent
@@ -248,7 +297,7 @@ Window {
                         anchors.rightMargin: 12
 
                         Text {
-                            text: "Security code"
+                            text: "Confirmation code"
                             font.pixelSize: 11
                             color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.68)
                         }
@@ -256,9 +305,9 @@ Window {
                         Text {
                             text: cardWin.sasCode
                             font.family: "monospace"
-                            font.pixelSize: 14
+                            font.pixelSize: 13
                             font.weight: Font.Bold
-                            font.letterSpacing: 1.5
+                            font.letterSpacing: 1.4
                             color: cardWin.accentPrimary
                         }
                     }
@@ -268,30 +317,30 @@ Window {
                     visible: cardWin.interactiveCard && !cardWin.peerVerified
                     checked: cardWin.trustChecked
                     onToggled: cardWin.trustChecked = checked
-                    text: "Trust this device for future connections"
+                    text: "Remember this device"
                     padding: 0
                     contentItem: Text {
                         text: parent.text
                         leftPadding: parent.indicator.width + 8
                         font.pixelSize: 11
-                        color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.80)
+                        color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.78)
                         verticalAlignment: Text.AlignVCenter
                     }
                     indicator: Rectangle {
-                        implicitWidth: 16
-                        implicitHeight: 16
+                        implicitWidth: 15
+                        implicitHeight: 15
                         radius: 4
                         y: (parent.height - height) / 2
                         color: parent.checked ? cardWin.accentPrimary : "transparent"
                         border.width: 1.5
-                        border.color: parent.checked ? cardWin.accentPrimary : Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.4)
+                        border.color: parent.checked ? cardWin.accentPrimary : Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.36)
                         Text {
                             anchors.centerIn: parent
                             visible: parent.parent.checked
                             text: "✓"
-                            font.pixelSize: 11
+                            font.pixelSize: 10
                             font.weight: Font.Bold
-                            color: "#091216"
+                            color: ((cardWin.accentPrimary.r * 0.299 + cardWin.accentPrimary.g * 0.587 + cardWin.accentPrimary.b * 0.114) > 0.56) ? "#08121a" : "#ffffff"
                         }
                     }
                 }
@@ -310,12 +359,12 @@ Window {
                             cardWin.dismiss()
                         }
                         background: Rectangle {
-                            radius: 10
+                            radius: 9
                             color: parent.hovered
-                                   ? Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.14)
-                                   : Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.08)
+                                   ? Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.13)
+                                   : Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.07)
                             border.width: 1
-                            border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.18)
+                            border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.16)
                         }
                         contentItem: Text {
                             text: parent.text
@@ -336,14 +385,14 @@ Window {
                             cardWin.dismiss()
                         }
                         background: Rectangle {
-                            radius: 10
-                            color: parent.hovered ? Qt.lighter(cardWin.accentPrimary, 1.08) : cardWin.accentPrimary
+                            radius: 9
+                            color: parent.hovered ? Qt.lighter(cardWin.accentPrimary, 1.07) : cardWin.accentPrimary
                         }
                         contentItem: Text {
                             text: parent.text
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
-                            color: "#081216"
+                            color: ((cardWin.accentPrimary.r * 0.299 + cardWin.accentPrimary.g * 0.587 + cardWin.accentPrimary.b * 0.114) > 0.56) ? "#08121a" : "#ffffff"
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }

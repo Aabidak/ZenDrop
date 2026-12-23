@@ -11,8 +11,8 @@
 ## Highlights
 
 - **100% Local LAN & Offline-Capable:** Automatic peer discovery via Avahi mDNS/DNS-SD (`_zendrop._tcp`) with admin-scoped LAN multicast fallback (`239.255.77.88:41927`), plus Manual Local IP and Authenticated QR Pairing when multicast is restricted. Zero accounts, zero cloud relays, zero telemetry.
-- **Signature Solitary Refractive Water-Ripple Animation:** GPU-accelerated GLSL optical water-droplet ripple (`shaders/fluid_wave.frag`, precompiled via `qsb` to SPIR-V/GLSL) originating at exact top-center `(0.50, 0.00)` and refracting actual visible desktop pixels (browser tabs/text, terminal lines, Thunar folders/borders, desktop widgets, wallpaper) across one continuous radial wavefront (`Signature 2.05s`: `0–400ms` subtle satin frost, `400–1700ms` single radial refractive wave past both bottom corners, `1700–2050ms` clarity restoration & request reveal):
-  - **Wayland / Hyprland:** `zwlr_layer_shell_v1` passive Overlay surface (`144.01 FPS`, `0` missed frames) with event-scoped single-frame `zwlr_screencopy_manager_v1` in-memory `memfd` snapshot (`overlay_cursor = 0`), click-through masking, immediate post-wave memory wipe/release, and Caelestia wallpaper-adaptive card styling.
+- **Signature Frosted Liquid-Glass & Solitary Water-Ripple Animation:** GPU-accelerated GLSL 2-stage separable Gaussian spatial frost (`shaders/gaussian_blur.frag`) + optical water-droplet ripple (`shaders/fluid_wave.frag`, precompiled via `qsb` to SPIR-V/GLSL) originating at exact top-center `(0.50, 0.00)` and refracting actual frosted desktop pixels across one continuous radial wavefront (`Signature 2.05s`: `0–400ms` genuine spatial frosted-glass diffusion, `400–1700ms` single radial refractive wave past both bottom corners, `1700–2050ms` smooth clarity restoration & undistorted request card reveal):
+  - **Wayland / Hyprland:** `zwlr_layer_shell_v1` passive Overlay surface (`144.41 FPS`, `0` missed frames) with event-scoped single-frame `zwlr_screencopy_manager_v1` in-memory `memfd` snapshot (`overlay_cursor = 0`), frozen-snapshot click/scroll & window-change immediate dismissal guard, post-wave RAM zero-wipe & GPU FBO release (`0.00 MiB` retained), and Caelestia wallpaper-adaptive card styling.
   - **X11 / XFCE:** Compositor-aware ARGB overlay with event-scoped single-frame X11 root capture (`QScreen::grabWindow(0)`), `XFixesSetWindowShapeRegion` click-through, and graceful notification fallback when compositing is disabled.
 - **Security-First Protocol (`ZDRP` v1):**
   - Strict **OpenSSL 3 TLS 1.3 mutual TLS (mTLS)** with locally generated ECDSA P-256 identity keys (`0700` dir / `0600` key).
@@ -83,7 +83,10 @@ zendrop history --json
 - [Threat Model & Security Controls](docs/THREAT_MODEL.md)
 - [User Guide & Privacy Model](docs/USER_GUIDE.md)
 - [Building & Packaging Guide](docs/BUILDING.md)
+- [Privacy Policy](PRIVACY.md)
 - [Security Policy & Disclosure](SECURITY.md)
+- [Release Notes (v1.0.0)](RELEASE_NOTES.md)
+- [Changelog](CHANGELOG.md)
 - [Third-Party Notices & Branding Review](THIRD_PARTY_NOTICES.md)
 
 ---

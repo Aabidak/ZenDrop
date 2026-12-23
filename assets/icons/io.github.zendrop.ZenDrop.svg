@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGlassA" gradientUnits="userSpaceOnUse" x1="64" y1="36" x2="448" y2="476">
+      <stop offset="0%" stop-color="#10283F"/>
+      <stop offset="52%" stop-color="#0B1B2B"/>
+      <stop offset="100%" stop-color="#07121E"/>
+    </linearGradient>
+    <radialGradient id="ambientGlowA" gradientUnits="userSpaceOnUse" cx="256" cy="188" r="240">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.26"/>
+      <stop offset="65%" stop-color="#0EA5E9" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#07121E" stop-opacity="0.0"/>
+    </radialGradient>
+    <linearGradient id="dropFillA" gradientUnits="userSpaceOnUse" x1="210" y1="104" x2="306" y2="332">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="32%" stop-color="#7DD3FC"/>
+      <stop offset="72%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="meniscusPrimaryA" gradientUnits="userSpaceOnUse" x1="120" y1="340" x2="392" y2="340">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.40"/>
+      <stop offset="24%" stop-color="#38BDF8" stop-opacity="0.96"/>
+      <stop offset="50%" stop-color="#E0F2FE" stop-opacity="1.0"/>
+      <stop offset="76%" stop-color="#38BDF8" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0.40"/>
+    </linearGradient>
+    <linearGradient id="meniscusOuterA" gradientUnits="userSpaceOnUse" x1="94" y1="388" x2="418" y2="388">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.12"/>
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle Liquid-Glass App Tile -->
+  <rect x="28" y="28" width="456" height="456" rx="108" ry="108" fill="url(#bgGlassA)"/>
+  <rect x="28" y="28" width="456" height="456" rx="108" ry="108" fill="url(#ambientGlowA)"/>
+  <rect x="30" y="30" width="452" height="452" rx="106" ry="106" fill="none" stroke="#7DD3FC" stroke-opacity="0.28" stroke-width="4"/>
+
+  <!-- Subtle Outer Radial Propagation Arc -->
+  <path d="M 106 368 C 166 420, 346 420, 406 368"
+        fill="none" stroke="url(#meniscusOuterA)" stroke-width="15" stroke-linecap="round"/>
+
+  <!-- Primary Cradling Liquid Meniscus Wave -->
+  <path d="M 134 322 C 184 374, 328 374, 378 322"
+        fill="none" stroke="url(#meniscusPrimaryA)" stroke-width="24" stroke-linecap="round"/>
+
+  <!-- Sculpted Minimal Water Droplet -->
+  <path d="M 256 102
+           C 256 102, 176 200, 176 252
+           C 176 296.2, 211.8 332, 256 332
+           C 300.2 332, 336 296.2, 336 252
+           C 336 200, 256 102, 256 102 Z"
+        fill="url(#dropFillA)"/>
+
+  <!-- Delicate Optical Glass Specular Crescent -->
+  <path d="M 210 246 C 208 216, 226 178, 246 150 C 224 184, 220 220, 226 248 C 229 261, 218 264, 210 246 Z"
+        fill="#FFFFFF" fill-opacity="0.62"/>
+</svg>

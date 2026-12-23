@@ -10,17 +10,31 @@ Item {
     implicitHeight: 24
     width: implicitWidth
     height: implicitHeight
+    activeFocusOnTab: true
+
+    Keys.onSpacePressed: {
+        control.checked = !control.checked
+        control.toggled(control.checked)
+    }
+    Keys.onReturnPressed: {
+        control.checked = !control.checked
+        control.toggled(control.checked)
+    }
 
     Rectangle {
         id: track
         anchors.fill: parent
         radius: height / 2
-        color: control.checked ? theme.accent : theme.surfaceElevated
-        border.width: 1
-        border.color: control.checked ? theme.accent : theme.border
+        color: control.checked
+               ? (control.theme ? control.theme.accent : "#38bdf8")
+               : (control.theme ? control.theme.surfaceElevated : "#172432")
+        border.width: control.activeFocus ? 1.5 : 1
+        border.color: (control.checked || control.activeFocus)
+                      ? (control.theme ? control.theme.accent : "#38bdf8")
+                      : (control.theme ? control.theme.border : "#233446")
 
         Behavior on color {
-            enabled: !theme.reducedMotion
+            enabled: control.theme ? !control.theme.reducedMotion : false
             ColorAnimation { duration: 140 }
         }
 
@@ -31,10 +45,12 @@ Item {
             radius: 9
             y: (parent.height - height) / 2
             x: control.checked ? (parent.width - width - 3) : 3
-            color: control.checked ? theme.onAccent : theme.textSecondary
+            color: control.checked
+                   ? (control.theme ? control.theme.onAccent : "#07111a")
+                   : (control.theme ? control.theme.textSecondary : "#8aa2b6")
 
             Behavior on x {
-                enabled: !theme.reducedMotion
+                enabled: control.theme ? !control.theme.reducedMotion : false
                 NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
             }
         }
@@ -44,6 +60,7 @@ Item {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
         onClicked: {
+            control.forceActiveFocus()
             control.checked = !control.checked
             control.toggled(control.checked)
         }

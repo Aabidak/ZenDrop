@@ -1,9 +1,15 @@
 <RCC>
     <qresource prefix="/icons">
         <file alias="zendrop.svg">@CMAKE_CURRENT_SOURCE_DIR@/assets/icons/zendrop.svg</file>
+        <file alias="zendrop-dark.svg">@CMAKE_CURRENT_SOURCE_DIR@/assets/icons/zendrop-dark.svg</file>
+        <file alias="zendrop-light.svg">@CMAKE_CURRENT_SOURCE_DIR@/assets/icons/zendrop-light.svg</file>
+        <file alias="zendrop-tray-dark.svg">@CMAKE_CURRENT_SOURCE_DIR@/assets/icons/zendrop-tray-dark.svg</file>
+        <file alias="zendrop-tray-light.svg">@CMAKE_CURRENT_SOURCE_DIR@/assets/icons/zendrop-tray-light.svg</file>
+        <file alias="zendrop-symbolic.svg">@CMAKE_CURRENT_SOURCE_DIR@/assets/icons/io.github.zendrop.ZenDrop-symbolic.svg</file>
     </qresource>
     <qresource prefix="/shaders">
         <file alias="fluid_wave.frag.qsb">@FLUID_SHADER_QSB@</file>
+        <file alias="gaussian_blur.frag.qsb">@BLUR_SHADER_QSB@</file>
     </qresource>
     <qresource prefix="/qml">
         <file alias="Main.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/Main.qml</file>

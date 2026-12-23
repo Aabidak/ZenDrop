@@ -104,6 +104,26 @@ void TransferEngine::stopListening() {
     }
 }
 
+void TransferEngine::stopAllAndClose(const QString& reason) {
+    stopListening();
+    const QStringList tids = m_transfers.keys();
+    for (const QString& tid : tids) {
+        auto it = m_transfers.find(tid);
+        if (it != m_transfers.end() &&
+            (it->status == QLatin1String("active") || it->status == QLatin1String("offered"))) {
+            cancelTransfer(tid);
+        }
+    }
+    const QStringList sids = m_sessions.keys();
+    for (const QString& sid : sids) {
+        auto it = m_sessions.find(sid);
+        if (it != m_sessions.end() && it.value()->tlsHandshakeDone) {
+            sendTlsFrame(it.value().get(), Protocol::encodeJson(MsgType::Disconnect, QJsonObject{{QStringLiteral("reason"), reason}}));
+        }
+        cleanupSession(sid, true, true);
+    }
+}
+
 QString TransferEngine::currentPairToken() {
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     if (m_pairToken.isEmpty() || now >= m_pairTokenExpiresAt) {
@@ -133,6 +153,13 @@ void TransferEngine::onIncomingTcp() {
         QString peerAddr = sock->peerAddress().toString();
         if (peerAddr.startsWith(QLatin1String("::ffff:")))
             peerAddr = peerAddr.mid(7);
+
+        // Master ZenDrop On/Off & bounded concurrent session guard (max 32 sessions)
+        if (!m_config->settings().zendropEnabled || m_sessions.size() >= 32) {
+            sock->disconnectFromHost();
+            sock->deleteLater();
+            continue;
+        }
 
         // Connection flood protection
         if (!m_rateLimiter.allow(peerAddr)) {
@@ -164,7 +191,14 @@ QString TransferEngine::connectToPeer(const QString& host,
                                       quint16 port,
                                       const QString& expectedDeviceId,
                                       const QString& expectedFingerprint,
-                                      const QString& pairToken) {
+                                      const QString& pairToken,
+                                      int previewFileCount,
+                                      qint64 previewTotalBytes,
+                                      const QStringList& previewFileNames) {
+    if (!m_config->settings().zendropEnabled) {
+        emit connectionFailed(QString(), QStringLiteral("ZenDrop is currently turned off in Settings"));
+        return {};
+    }
     QString err;
     if (!initSslContexts(&err)) {
         emit connectionFailed(QString(), err);
@@ -176,6 +210,13 @@ QString TransferEngine::connectToPeer(const QString& host,
     s->info.peerHost = host;
     s->info.peerPort = port;
     s->info.initiator = true;
+    s->info.previewFileCount = qBound(0, previewFileCount, kMaxFilesPerTransfer);
+    s->info.previewTotalBytes = qBound<qint64>(0, previewTotalBytes, kMaxSingleTransferBytes);
+    for (int i = 0; i < qMin(8, previewFileNames.size()); ++i) {
+        QString clean;
+        if (SafeFs::sanitizeRelativePath(previewFileNames[i], &clean))
+            s->info.previewFileNames.append(clean.left(96));
+    }
     s->info.state = QStringLiteral("handshaking");
     s->expectedDeviceId = expectedDeviceId;
     s->expectedFingerprint = expectedFingerprint.toLower();
@@ -275,6 +316,10 @@ void TransferEngine::pumpTls(const QString& sid) {
         const int n = SSL_read(s->ssl, plain, sizeof(plain));
         flushBioWrite(s.get());
         if (n > 0) {
+            if (s->readBuf.size() + n > static_cast<qsizetype>(kMaxChunkFrameBytes + 65536)) {
+                failSession(s.get(), QStringLiteral("Decrypted frame buffer exceeded safe memory bound"));
+                break;
+            }
             s->readBuf.append(plain, n);
             processDecryptedBuffer(s.get());
         } else {
@@ -507,20 +552,54 @@ void TransferEngine::handleHello(SessionCtx* s, const QJsonObject& o, bool isAck
         ack[QStringLiteral("timestamp")] = QDateTime::currentSecsSinceEpoch();
         sendTlsFrame(s, Protocol::encodeJson(MsgType::HelloAck, ack));
     } else {
-        // Client received HelloAck -> immediately send ConnectRequest
+        // Client received HelloAck -> immediately send ConnectRequest (with metadata-only file preview if staged; ZERO file content bytes!)
         s->helloDone = true;
         s->info.state = QStringLiteral("pending");
         QJsonObject req;
         req[QStringLiteral("purpose")] = QStringLiteral("share_session");
         req[QStringLiteral("timestamp")] = QDateTime::currentSecsSinceEpoch();
+        if (s->info.previewFileCount > 0) {
+            req[QStringLiteral("preview_file_count")] = s->info.previewFileCount;
+            req[QStringLiteral("preview_total_bytes")] = s->info.previewTotalBytes;
+            QJsonArray pArr;
+            for (const QString& fn : std::as_const(s->info.previewFileNames))
+                pArr.append(fn);
+            req[QStringLiteral("preview_files")] = pArr;
+        }
         sendTlsFrame(s, Protocol::encodeJson(MsgType::ConnectRequest, req));
     }
 }
 
-void TransferEngine::handleConnectRequest(SessionCtx* s, const QJsonObject& /*o*/) {
+void TransferEngine::handleConnectRequest(SessionCtx* s, const QJsonObject& o) {
     if (!s->helloDone || s->info.initiator) {
         failSession(s, QStringLiteral("Unauthorized connection request state"));
         return;
+    }
+
+    const AppSettings cfg = m_config->settings();
+    if (!cfg.zendropEnabled || !cfg.allowIncomingRequests) {
+        QJsonObject dec{
+            {QStringLiteral("accepted"), false},
+            {QStringLiteral("reason"), QStringLiteral("Receiver is currently not accepting incoming requests")}
+        };
+        sendTlsFrame(s, Protocol::encodeJson(MsgType::ConnectDecision, dec));
+        s->info.state = QStringLiteral("rejected");
+        cleanupSession(s->info.sessionId, false, true);
+        return;
+    }
+
+    // Sanitize optional metadata-only file preview (zero file bytes transmitted before explicit approval)
+    const int pCount = o.value(QStringLiteral("preview_file_count")).toInt(0);
+    const qint64 pBytes = o.value(QStringLiteral("preview_total_bytes")).toInteger(0);
+    if (pCount > 0 && pCount <= kMaxFilesPerTransfer && pBytes >= 0 && pBytes <= kMaxSingleTransferBytes) {
+        s->info.previewFileCount = pCount;
+        s->info.previewTotalBytes = pBytes;
+        const QJsonArray pArr = o.value(QStringLiteral("preview_files")).toArray();
+        for (int i = 0; i < qMin<qsizetype>(8, pArr.size()); ++i) {
+            QString clean;
+            if (SafeFs::sanitizeRelativePath(pArr[i].toString(), &clean))
+                s->info.previewFileNames.append(clean.left(96));
+        }
     }
 
     s->info.state = QStringLiteral("pending");
@@ -546,12 +625,19 @@ void TransferEngine::handleConnectRequest(SessionCtx* s, const QJsonObject& /*o*
     emit incomingConnectionRequest(s->info);
 }
 
-void TransferEngine::acceptConnection(const QString& sessionId, bool trustPeer) {
+void TransferEngine::acceptConnection(const QString& sessionId, bool trustPeer, bool approvePreviewedTransfer) {
     auto it = m_sessions.find(sessionId);
     if (it == m_sessions.end() || it.value()->info.state != QLatin1String("pending") || it.value()->info.initiator)
         return;
     auto s = it.value();
     if (s->expiryTimer) s->expiryTimer->stop();
+
+    if (approvePreviewedTransfer && s->info.previewFileCount > 0) {
+        s->singleUsePreviewApproved = true;
+        s->approvedPreviewCount = s->info.previewFileCount;
+        s->approvedPreviewBytes = s->info.previewTotalBytes;
+        s->approvedPreviewNames = s->info.previewFileNames;
+    }
 
     if (trustPeer || s->info.trusted) {
         TrustedPeer tp;
@@ -725,10 +811,13 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
 
         QString cleanRel;
         QString destErr;
-        if (!SafeFs::sanitizeRelativePath(rawRel, &cleanRel, &destErr) || sz < 0 || sha.size() != 64) {
+        if (!SafeFs::sanitizeRelativePath(rawRel, &cleanRel, &destErr) ||
+            sz < 0 || sz > kMaxSingleTransferBytes ||
+            totalBytes > (kMaxSingleTransferBytes - sz) ||
+            sha.size() != 64) {
             sendTlsFrame(s, Protocol::encodeJson(MsgType::TransferDecision, QJsonObject{
                 {QStringLiteral("transfer_id"), tid}, {QStringLiteral("accepted"), false},
-                {QStringLiteral("reason"), destErr.isEmpty() ? QStringLiteral("Invalid file entry metadata") : destErr}
+                {QStringLiteral("reason"), destErr.isEmpty() ? QStringLiteral("Invalid or oversized file entry metadata") : destErr}
             }));
             return;
         }
@@ -787,7 +876,26 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
     m_transfers.insert(tid, ts);
     emit incomingTransferOffer(ts);
 
-    // Auto-accept ONLY if receiver explicitly disabled requireTransferConfirm AND peer is trusted with autoAcceptTransfers
+    // 1. Single-use pre-approval check: ONLY if receiver already explicitly clicked Accept on the incoming
+    //    connection request card showing this exact file count, exact total byte count, and exact file names
+    //    (blocks any bait-and-switch manifest substitution automatically!).
+    if (s->singleUsePreviewApproved) {
+        s->singleUsePreviewApproved = false;
+        bool exactMatch = (ts.files.size() == s->approvedPreviewCount &&
+                           ts.totalBytes == s->approvedPreviewBytes &&
+                           !s->approvedPreviewNames.isEmpty() &&
+                           s->approvedPreviewNames.size() == qMin<qsizetype>(8, ts.files.size()));
+        for (int i = 0; exactMatch && i < s->approvedPreviewNames.size(); ++i) {
+            if (ts.files[i].relativePath.left(96) != s->approvedPreviewNames[i])
+                exactMatch = false;
+        }
+        if (exactMatch) {
+            acceptTransfer(tid);
+            return;
+        }
+    }
+
+    // 2. Auto-accept ONLY if receiver explicitly disabled requireTransferConfirm AND peer is trusted with autoAcceptTransfers
     TrustedPeer tp;
     if (!cfg.requireTransferConfirm && s->info.trusted &&
         m_config->findTrustedById(s->info.peerDeviceId, &tp) && tp.autoAcceptTransfers) {
@@ -1000,6 +1108,7 @@ void TransferEngine::pumpNextSendChunk(const QString& transferId) {
             }));
             tIt->currentFileIndex++;
             sctx->currentFileOffset = 0;
+            tIt->currentFileTransferredBytes = 0;
             emit transferUpdated(*tIt);
             continue;
         }
@@ -1017,6 +1126,7 @@ void TransferEngine::pumpNextSendChunk(const QString& transferId) {
             chunk);
         sendTlsFrame(s.get(), Protocol::encodeFrame(MsgType::ChunkData, payload));
         sctx->currentFileOffset += n;
+        tIt->currentFileTransferredBytes = sctx->currentFileOffset;
         tIt->transferredBytes += n;
         chunksThisPump++;
 
@@ -1142,6 +1252,7 @@ void TransferEngine::handleChunkData(SessionCtx* s, const QByteArray& payload) {
         }
         EVP_DigestUpdate(rctx->shaCtx, data.constData(), static_cast<size_t>(data.size()));
         rctx->currentFileOffset += wn;
+        tIt->currentFileTransferredBytes = rctx->currentFileOffset;
         tIt->transferredBytes += wn;
     }
 

@@ -1,11 +1,10 @@
 import QtQuick
-import QtQuick.Effects
 
 Window {
     id: waveWin
     visible: false
     color: "transparent"
-    flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
+    flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
 
     // Populated by OverlayController before show()
     property int waveMode: 0 // 0 = incoming request, 1 = confirmed session (both devices), 2 = verified completion
@@ -16,10 +15,18 @@ Window {
     property real intensity: 0.85
     property real totalDurationSec: 2.05
     property real freezeAtSec: -1.0
+    property color glassAccent: "#38bdf8"
 
     property real elapsedSec: 0.0
+    property int warmupFrames: 0
     property bool waveActive: false
     property bool dismissing: false
+
+    readonly property int halfW: Math.max(64, Math.round(width * 0.58))
+    readonly property int halfH: Math.max(64, Math.round(height * 0.58))
+    readonly property int thirdW: Math.max(48, Math.round(width * 0.44))
+    readonly property int thirdH: Math.max(48, Math.round(height * 0.44))
+    readonly property bool keepBlurPyramidLive: warmupFrames < 6 || freezeAtSec >= 0.0
 
     signal waveCompleted()
 
@@ -30,9 +37,18 @@ Window {
         fadeOutAnim.start()
     }
 
+    function dismissImmediatelyForSafety() {
+        if (dismissing) return
+        dismissing = true
+        frameClock.running = false
+        waveActive = false
+        waveCompleted()
+    }
+
     onVisibleChanged: {
         if (visible) {
             dismissing = false
+            warmupFrames = 0
             rootItem.opacity = 1.0
             if (freezeAtSec >= 0.0) {
                 elapsedSec = Math.min(totalDurationSec, freezeAtSec)
@@ -56,8 +72,12 @@ Window {
     }
 
     onSnapshotEpochChanged: {
+        warmupFrames = 0
         sharpSnapTex.scheduleUpdate()
-        frostedSnapTex.scheduleUpdate()
+        midBlurHTex.scheduleUpdate()
+        frostMidTex.scheduleUpdate()
+        deepBlurHTex.scheduleUpdate()
+        frostDeepTex.scheduleUpdate()
     }
 
     // Monotonic compositor-synchronized vsync clock (60 / 120 / 144 Hz display-aligned)
@@ -65,6 +85,8 @@ Window {
         id: frameClock
         running: false
         onTriggered: {
+            if (waveWin.warmupFrames < 8)
+                waveWin.warmupFrames += 1
             waveWin.elapsedSec = Math.min(waveWin.totalDurationSec, elapsedTime)
             if (elapsedTime >= waveWin.totalDurationSec) {
                 running = false
@@ -79,12 +101,17 @@ Window {
         target: rootItem
         property: "opacity"
         to: 0.0
-        duration: waveWin.reducedMotion ? 1 : 200
+        duration: waveWin.reducedMotion ? 1 : 160
         easing.type: Easing.InOutCubic
         onFinished: waveWin.waveCompleted()
     }
 
-    // 1. Single event-scoped t=0ms desktop snapshot (uploaded ONCE, zero continuous capture!)
+    // =========================================================================
+    // 1. EVENT-SCOPED t=0ms DESKTOP SNAPSHOT + PRECOMPILED QSB GAUSSIAN PYRAMID
+    //    NOTE: sourceItems MUST keep `visible: true` with `hideSource: true` on
+    //    their consuming ShaderEffectSource so Qt 6 Scene Graph builds and uploads
+    //    the offscreen FBO pyramid deterministically without painting raw items!
+    // =========================================================================
     Image {
         id: rawSnapImg
         width: waveWin.width
@@ -92,9 +119,10 @@ Window {
         source: waveWin.hasSnapshot
                 ? ("image://zendrop-backdrop/scr_" + waveWin.screenIndex + "_epoch_" + waveWin.snapshotEpoch)
                 : ""
+        asynchronous: false
         cache: false
         smooth: true
-        visible: false
+        visible: waveWin.hasSnapshot
     }
 
     ShaderEffectSource {
@@ -102,40 +130,109 @@ Window {
         width: waveWin.width
         height: waveWin.height
         sourceItem: rawSnapImg
-        live: false
+        live: waveWin.keepBlurPyramidLive
         hideSource: true
         visible: false
         smooth: true
     }
 
-    // 2. Gentle satin frosted-glass texture pre-rendered ONCE on GPU (live: false => 0.0 ms per-frame blur!)
-    Item {
-        id: frostGenerator
-        width: waveWin.width
-        height: waveWin.height
-        visible: false
-
-        MultiEffect {
-            anchors.fill: parent
-            source: rawSnapImg
-            blurEnabled: true
-            blurMax: 10
-            blur: 0.48
-            autoPaddingEnabled: false
-        }
+    // Stage 1: Mid-frost separable Gaussian (0.58x res -> effective sigma ~ 3.8 px)
+    ShaderEffect {
+        id: midBlurHNode
+        width: waveWin.halfW
+        height: waveWin.halfH
+        visible: waveWin.hasSnapshot
+        blending: false
+        readonly property variant srcTex: sharpSnapTex
+        readonly property real stepX: 0.72 / Math.max(1.0, width)
+        readonly property real stepY: 0.0
+        fragmentShader: "qrc:/shaders/gaussian_blur.frag.qsb"
     }
 
     ShaderEffectSource {
-        id: frostedSnapTex
-        width: waveWin.width
-        height: waveWin.height
-        sourceItem: frostGenerator
-        live: false
+        id: midBlurHTex
+        width: waveWin.halfW
+        height: waveWin.halfH
+        sourceItem: midBlurHNode
+        live: waveWin.keepBlurPyramidLive
         hideSource: true
         visible: false
         smooth: true
     }
 
+    ShaderEffect {
+        id: midBlurVNode
+        width: waveWin.halfW
+        height: waveWin.halfH
+        visible: waveWin.hasSnapshot
+        blending: false
+        readonly property variant srcTex: midBlurHTex
+        readonly property real stepX: 0.0
+        readonly property real stepY: 0.72 / Math.max(1.0, height)
+        fragmentShader: "qrc:/shaders/gaussian_blur.frag.qsb"
+    }
+
+    ShaderEffectSource {
+        id: frostMidTex
+        width: waveWin.halfW
+        height: waveWin.halfH
+        sourceItem: midBlurVNode
+        live: waveWin.keepBlurPyramidLive
+        hideSource: true
+        visible: false
+        smooth: true
+    }
+
+    // Stage 2: Satin frosted-glass separable Gaussian (0.44x cascaded -> sigma ~ 7.4 px: soft frosted glass, legible shapes!)
+    ShaderEffect {
+        id: deepBlurHNode
+        width: waveWin.thirdW
+        height: waveWin.thirdH
+        visible: waveWin.hasSnapshot
+        blending: false
+        readonly property variant srcTex: frostMidTex
+        readonly property real stepX: 0.88 / Math.max(1.0, width)
+        readonly property real stepY: 0.0
+        fragmentShader: "qrc:/shaders/gaussian_blur.frag.qsb"
+    }
+
+    ShaderEffectSource {
+        id: deepBlurHTex
+        width: waveWin.thirdW
+        height: waveWin.thirdH
+        sourceItem: deepBlurHNode
+        live: waveWin.keepBlurPyramidLive
+        hideSource: true
+        visible: false
+        smooth: true
+    }
+
+    ShaderEffect {
+        id: deepBlurVNode
+        width: waveWin.thirdW
+        height: waveWin.thirdH
+        visible: waveWin.hasSnapshot
+        blending: false
+        readonly property variant srcTex: deepBlurHTex
+        readonly property real stepX: 0.0
+        readonly property real stepY: 0.88 / Math.max(1.0, height)
+        fragmentShader: "qrc:/shaders/gaussian_blur.frag.qsb"
+    }
+
+    ShaderEffectSource {
+        id: frostDeepTex
+        width: waveWin.thirdW
+        height: waveWin.thirdH
+        sourceItem: deepBlurVNode
+        live: waveWin.keepBlurPyramidLive
+        hideSource: true
+        visible: false
+        smooth: true
+    }
+
+    // =========================================================================
+    // 2. SINGLE TOP-CENTER (0.50, 0.00) LIQUID-GLASS WATER-DROPLET REFRACTION
+    // =========================================================================
     Item {
         id: rootItem
         anchors.fill: parent
@@ -147,18 +244,39 @@ Window {
             blending: true
 
             readonly property variant sharpBackdrop: sharpSnapTex
-            readonly property variant frostedBackdrop: frostedSnapTex
+            readonly property variant midFrostBackdrop: frostMidTex
+            readonly property variant deepFrostBackdrop: frostDeepTex
             readonly property real elapsedSec: waveWin.elapsedSec
             readonly property real totalSec: waveWin.totalDurationSec
             readonly property real aspect: width / Math.max(1.0, height)
             // Scale approved Signature amplitude (0.0165 @ default 0.85 intensity)
             readonly property real refractAmp: (0.0165 / 0.85) * Math.max(0.30, Math.min(1.0, waveWin.intensity)) * (waveWin.waveMode === 2 ? 0.82 : 1.0)
             readonly property real waveHalfWidth: 0.175
-            readonly property real frostStrength: 0.38 * (waveWin.waveMode === 2 ? 0.80 : 1.0)
+            readonly property real frostStrength: (waveWin.waveMode === 2 ? 0.82 : 1.0)
             readonly property real highlightSubtle: 0.020
             readonly property real hasSnapshot: waveWin.hasSnapshot ? 1.0 : 0.0
+            readonly property real tintR: waveWin.glassAccent.r
+            readonly property real tintG: waveWin.glassAccent.g
+            readonly property real tintB: waveWin.glassAccent.b
 
             fragmentShader: "qrc:/shaders/fluid_wave.frag.qsb"
+        }
+
+        // Section 2 Safety Guard: If the user clicks or scrolls while a frozen snapshot
+        // is refracting desktop coordinates, immediately dismiss the frozen visual effect
+        // rather than forwarding a potentially misleading click to shifted pixels!
+        MouseArea {
+            anchors.fill: parent
+            enabled: waveWin.hasSnapshot && waveWin.waveActive && waveWin.freezeAtSec < 0.0
+            acceptedButtons: Qt.AllButtons
+            onPressed: function(mouse) {
+                mouse.accepted = true
+                waveWin.dismissImmediatelyForSafety()
+            }
+            onWheel: function(wheel) {
+                wheel.accepted = true
+                waveWin.dismissImmediatelyForSafety()
+            }
         }
     }
 }

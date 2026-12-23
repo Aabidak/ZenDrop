@@ -18,19 +18,19 @@ Item {
                 Layout.fillWidth: true
                 spacing: 2
                 Text {
-                    text: "Transfers & History"
+                    text: "Transfers"
                     font.pixelSize: 22
                     font.weight: Font.DemiBold
                     color: theme.textPrimary
                 }
                 Text {
-                    text: "Live encrypted streaming transfers and SHA-256 verified transfer log."
+                    text: "Encrypted TLS 1.3 streaming transfers and SHA-256 verified transfer history."
                     font.pixelSize: 12
                     color: theme.textSecondary
                 }
             }
             Button {
-                text: "Open Received Folder"
+                text: "Open Receive Folder"
                 implicitHeight: 34
                 onClicked: App.openReceivedFolder()
                 background: Rectangle {
@@ -56,10 +56,10 @@ Item {
             }
         }
 
-        // Active / Live transfers section
+        // Active / Live transfers section (showing BOTH individual file progress and overall progress!)
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: Math.min(240, Math.max(96, activeCol.implicitHeight + 28))
+            implicitHeight: Math.min(270, Math.max(96, activeCol.implicitHeight + 28))
             radius: theme.radiusMd
             color: theme.surface
             border.width: 1
@@ -98,7 +98,7 @@ Item {
                     visible: App.transfers.length > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    implicitHeight: Math.min(180, contentHeight)
+                    implicitHeight: Math.min(210, contentHeight)
                     spacing: 8
                     clip: true
                     model: App.transfers
@@ -106,7 +106,7 @@ Item {
                     delegate: Rectangle {
                         required property var modelData
                         width: ListView.view.width
-                        height: 68
+                        height: (modelData.fileCount || 1) > 1 ? 94 : 74
                         radius: theme.radiusSm
                         color: theme.surfaceElevated
                         border.width: 1
@@ -115,7 +115,7 @@ Item {
                         ColumnLayout {
                             anchors.fill: parent
                             anchors.margins: 10
-                            spacing: 6
+                            spacing: 5
 
                             RowLayout {
                                 Layout.fillWidth: true
@@ -162,7 +162,7 @@ Item {
                                 }
                             }
 
-                            // Smooth genuine progress bar
+                            // Overall transfer progress bar
                             Rectangle {
                                 Layout.fillWidth: true
                                 height: 6
@@ -175,7 +175,43 @@ Item {
                                     color: modelData.status === "failed" ? theme.danger : theme.accent
                                     Behavior on width {
                                         enabled: !theme.reducedMotion
-                                        NumberAnimation { duration: 120; easing.type: Easing.OutQuad }
+                                        NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
+                                    }
+                                }
+                            }
+
+                            // Individual current-file progress row when transferring multiple files
+                            RowLayout {
+                                visible: (modelData.fileCount || 1) > 1
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Text {
+                                    text: "File " + (modelData.currentFileIndexText || "1") + ": " + (modelData.currentFileName || "")
+                                    font.family: "monospace"
+                                    font.pixelSize: 10
+                                    color: theme.textSecondary
+                                    elide: Text.ElideMiddle
+                                    Layout.fillWidth: true
+                                }
+
+                                Text {
+                                    text: modelData.currentFileSizeText || ""
+                                    font.family: "monospace"
+                                    font.pixelSize: 10
+                                    color: theme.textMuted
+                                }
+
+                                Rectangle {
+                                    implicitWidth: 96
+                                    height: 4
+                                    radius: 2
+                                    color: theme.bg
+                                    Rectangle {
+                                        height: parent.height
+                                        width: parent.width * Math.max(0.0, Math.min(1.0, modelData.currentFileProgress || 0.0))
+                                        radius: 2
+                                        color: theme.accentSecondary
                                     }
                                 }
                             }
@@ -185,7 +221,7 @@ Item {
             }
         }
 
-        // Completed / Failed Transfer History
+        // Completed / Failed Transfer History (with Open File & Open Folder actions)
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -200,7 +236,7 @@ Item {
                 spacing: 10
 
                 Text {
-                    text: "Transfer History (" + App.history.length + ")"
+                    text: "History (" + App.history.length + ")"
                     font.pixelSize: 13
                     font.weight: Font.DemiBold
                     color: theme.textPrimary
@@ -213,7 +249,7 @@ Item {
                     Text {
                         visible: App.history.length === 0
                         anchors.centerIn: parent
-                        text: "Completed and cancelled transfers will appear here."
+                        text: "Completed, declined, and cancelled transfers appear here."
                         font.pixelSize: 12
                         color: theme.textSecondary
                     }
@@ -283,11 +319,20 @@ Item {
                                 }
 
                                 Button {
-                                    visible: modelData.status === "completed" && modelData.destPath.length > 0
-                                    text: "Open"
+                                    visible: modelData.status === "completed" && Boolean(modelData.destIsFile)
+                                    text: "Open File"
                                     implicitHeight: 28
                                     onClicked: App.openLocalPath(modelData.destPath)
-                                    background: Rectangle { radius: 6; color: theme.surface; border.width: 1; border.color: theme.border }
+                                    background: Rectangle { radius: 6; color: parent.hovered ? theme.accentSoft : theme.surface; border.width: 1; border.color: theme.border }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
+
+                                Button {
+                                    visible: modelData.status === "completed" && Boolean(modelData.destExists)
+                                    text: "Open Folder"
+                                    implicitHeight: 28
+                                    onClicked: App.openContainingFolder(modelData.destPath)
+                                    background: Rectangle { radius: 6; color: parent.hovered ? theme.accentSoft : theme.surface; border.width: 1; border.color: theme.border }
                                     contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                 }
 

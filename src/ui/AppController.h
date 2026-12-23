@@ -9,10 +9,14 @@
 #include "../overlay/CaelestiaThemeAdapter.h"
 #include "../overlay/OverlayController.h"
 
+#include <QAction>
 #include <QObject>
+#include <QPointer>
 #include <QSystemTrayIcon>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QWindow>
+#include <functional>
 
 namespace zendrop {
 
@@ -23,6 +27,7 @@ class AppController : public QObject {
     Q_PROPERTY(QString shortFingerprint READ shortFingerprint CONSTANT)
     Q_PROPERTY(QString localAddress READ localAddress NOTIFY networkChanged)
     Q_PROPERTY(int listenPort READ listenPort NOTIFY networkChanged)
+    Q_PROPERTY(bool serviceActive READ serviceActive NOTIFY networkChanged)
     Q_PROPERTY(QString pairUri READ pairUri NOTIFY networkChanged)
     Q_PROPERTY(QString pairQrSvg READ pairQrSvg NOTIFY networkChanged)
     Q_PROPERTY(bool onboardingCompleted READ onboardingCompleted NOTIFY settingsChanged)
@@ -57,6 +62,7 @@ public:
     QString shortFingerprint() const { return m_identity->shortFingerprint(); }
     QString localAddress() const;
     int listenPort() const { return m_engine->listenPort(); }
+    bool serviceActive() const { return m_config->settings().zendropEnabled && m_engine->isListening(); }
     QString pairUri() const;
     QString pairQrSvg() const;
     bool onboardingCompleted() const { return m_config->settings().onboardingCompleted; }
@@ -76,7 +82,10 @@ public:
     bool thunarInstalled() const;
     QObject* caelestiaTheme() const { return m_caelestia; }
 
-    void setupTray(QWindow* mainWindow);
+    void setUiLoaderCallback(std::function<QWindow*()> loader);
+    void attachMainWindow(QWindow* mainWindow);
+    void setupTray(QWindow* mainWindow = nullptr);
+    void applyRuntimeNetworkPolicy();
     void preloadSharedPaths(const QStringList& paths);
     QJsonObject liveStatusJson() const;
 
@@ -111,12 +120,14 @@ public:
     Q_INVOKABLE void clearHistory();
     Q_INVOKABLE void openReceivedFolder();
     Q_INVOKABLE void openLocalPath(const QString& path);
+    Q_INVOKABLE void openContainingFolder(const QString& path);
     Q_INVOKABLE void clearBanner();
     Q_INVOKABLE void previewFluidWave(int mode, int freezeAtMs = -1);
     Q_INVOKABLE void dismissActiveOverlay();
     Q_INVOKABLE bool installThunarIntegration();
     Q_INVOKABLE bool uninstallThunarIntegration();
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
+    Q_INVOKABLE void showMainWindow();
 
     void sendDesktopNotification(const QString& title, const QString& body);
 
@@ -137,8 +148,10 @@ signals:
 
 private:
     void syncTrustToDiscovery();
+    void syncTrayState();
     void setBanner(const QString& msg, bool isError = false);
     void recomputeSelectedSize();
+    void collectStagedPreview(int* countOut, qint64* totalBytesOut, QStringList* namesOut) const;
 
     Identity* m_identity = nullptr;
     ConfigStore* m_config = nullptr;
@@ -148,9 +161,13 @@ private:
     OverlayController* m_overlay = nullptr;
     RuntimeEnvironment m_env;
 
+    std::function<QWindow*()> m_uiLoader;
+    QPointer<QWindow> m_mainWindow;
+
     QString m_activeSessionId;
     PeerSessionInfo m_activeSession;
     bool m_hasActiveSession = false;
+    bool m_autoSendStagedOnConfirm = false;
 
     PeerSessionInfo m_pendingRequest;
     bool m_hasPendingRequest = false;
@@ -165,6 +182,9 @@ private:
     QString m_bannerMessage;
     bool m_bannerIsError = false;
     QSystemTrayIcon* m_tray = nullptr;
+    QAction* m_trayEnabledAct = nullptr;
+    QAction* m_trayVisibleAct = nullptr;
+    QAction* m_trayStatusAct = nullptr;
 };
 
 } // namespace zendrop

@@ -49,13 +49,14 @@ bool X11OverlayAdapter::supportsNativeBackdropBlur() {
     return supported;
 }
 
-bool X11OverlayAdapter::configureFullDisplayWaveWindow(QWindow* window, QScreen* screen) {
+bool X11OverlayAdapter::configureFullDisplayWaveWindow(QWindow* window, QScreen* screen, bool interceptClickForSafety) {
     if (!window || !isComposited())
         return false;
 
-    const Qt::WindowFlags flags = Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
-                                | Qt::BypassWindowManagerHint | Qt::WindowDoesNotAcceptFocus
-                                | Qt::WindowTransparentForInput;
+    Qt::WindowFlags flags = Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                          | Qt::BypassWindowManagerHint | Qt::WindowDoesNotAcceptFocus;
+    if (!interceptClickForSafety)
+        flags |= Qt::WindowTransparentForInput;
     window->setFlags(flags);
     QSurfaceFormat fmt = window->format();
     fmt.setAlphaBufferSize(8);

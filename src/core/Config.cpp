@@ -73,6 +73,8 @@ bool ConfigStore::loadSettings() {
     const QJsonObject o = doc.object();
     m_settings.schemaVersion = o.value(QStringLiteral("schemaVersion")).toInt(1);
     m_settings.onboardingCompleted = o.value(QStringLiteral("onboardingCompleted")).toBool(false);
+    m_settings.zendropEnabled = o.value(QStringLiteral("zendropEnabled")).toBool(true);
+    m_settings.allowIncomingRequests = o.value(QStringLiteral("allowIncomingRequests")).toBool(true);
     const QString dname = o.value(QStringLiteral("deviceName")).toString().trimmed();
     if (!dname.isEmpty()) m_settings.deviceName = dname.left(48);
     m_settings.avatarId = o.value(QStringLiteral("avatarId")).toString(m_settings.avatarId);
@@ -111,6 +113,8 @@ QJsonObject ConfigStore::settingsToJson() const {
     QJsonObject o;
     o[QStringLiteral("schemaVersion")] = m_settings.schemaVersion;
     o[QStringLiteral("onboardingCompleted")] = m_settings.onboardingCompleted;
+    o[QStringLiteral("zendropEnabled")] = m_settings.zendropEnabled;
+    o[QStringLiteral("allowIncomingRequests")] = m_settings.allowIncomingRequests;
     o[QStringLiteral("deviceName")] = m_settings.deviceName;
     o[QStringLiteral("avatarId")] = m_settings.avatarId;
     o[QStringLiteral("receiveDir")] = m_settings.receiveDir;
@@ -181,6 +185,8 @@ bool ConfigStore::saveSettings(const AppSettings& s, QString* errorOut) {
 bool ConfigStore::updateSettingFromJson(const QString& key, const QJsonValue& val, QString* errorOut) {
     AppSettings next = m_settings;
     if (key == QLatin1String("deviceName")) next.deviceName = val.toString();
+    else if (key == QLatin1String("zendropEnabled")) next.zendropEnabled = val.toBool(true);
+    else if (key == QLatin1String("allowIncomingRequests")) next.allowIncomingRequests = val.toBool(true);
     else if (key == QLatin1String("avatarId")) next.avatarId = val.toString();
     else if (key == QLatin1String("receiveDir")) next.receiveDir = val.toString();
     else if (key == QLatin1String("discoverable")) next.discoverable = val.toBool();
@@ -484,7 +490,7 @@ bool ConfigStore::syncAutoStart(bool enable) {
             "Name=ZenDrop\n"
             "Comment=ZenDrop Nearby File Sharing (Background Receiver)\n"
             "Exec=zendrop --background\n"
-            "Icon=zendrop\n"
+            "Icon=io.github.zendrop.ZenDrop\n"
             "Terminal=false\n"
             "X-GNOME-Autostart-enabled=true\n");
     return true;

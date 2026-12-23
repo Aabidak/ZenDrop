@@ -42,10 +42,13 @@ add_custom_command(
     VERBATIM
 )
 
-# Compile original GPU GLSL solitary refractive water-ripple shader using Qt Shader Baker (qsb)
+# Compile GPU GLSL shaders (separable Gaussian frosted-glass + solitary refractive water-ripple) via Qt Shader Baker (qsb)
 find_program(QSB_EXECUTABLE NAMES qsb HINTS /usr/lib/qt6/bin /usr/bin REQUIRED)
 set(FLUID_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fluid_wave.frag")
 set(FLUID_SHADER_QSB "${CMAKE_CURRENT_BINARY_DIR}/fluid_wave.frag.qsb")
+set(BLUR_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gaussian_blur.frag")
+set(BLUR_SHADER_QSB "${CMAKE_CURRENT_BINARY_DIR}/gaussian_blur.frag.qsb")
+
 add_custom_command(
     OUTPUT "${FLUID_SHADER_QSB}"
     COMMAND "${QSB_EXECUTABLE}" --glsl "100 es,120,150,300 es,330" --hlsl 50 --msl 12 -o "${FLUID_SHADER_QSB}" "${FLUID_SHADER_SRC}"
@@ -53,9 +56,16 @@ add_custom_command(
     COMMENT "Compiling ZenDrop GPU refractive water-ripple shader (fluid_wave.frag.qsb)"
     VERBATIM
 )
-add_custom_target(zendrop_shaders ALL DEPENDS "${FLUID_SHADER_QSB}" "${SCREENCOPY_HDR}")
+add_custom_command(
+    OUTPUT "${BLUR_SHADER_QSB}"
+    COMMAND "${QSB_EXECUTABLE}" --glsl "100 es,120,150,300 es,330" --hlsl 50 --msl 12 -o "${BLUR_SHADER_QSB}" "${BLUR_SHADER_SRC}"
+    DEPENDS "${BLUR_SHADER_SRC}"
+    COMMENT "Compiling ZenDrop GPU separable Gaussian frosted-glass shader (gaussian_blur.frag.qsb)"
+    VERBATIM
+)
+add_custom_target(zendrop_shaders ALL DEPENDS "${FLUID_SHADER_QSB}" "${BLUR_SHADER_QSB}" "${SCREENCOPY_HDR}")
 
-# Generate Qt Resource (.qrc) bundling QML, icon, and compiled shader
+# Generate Qt Resource (.qrc) bundling QML, brand icons, and precompiled QSB shaders
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/zendrop.qrc.in"
     "${CMAKE_CURRENT_BINARY_DIR}/zendrop.qrc"
@@ -127,12 +137,22 @@ target_link_libraries(zendrop_tests PRIVATE zendrop_core)
 target_compile_options(zendrop_tests PRIVATE -Wall -Wextra)
 add_test(NAME zendrop_core_suite COMMAND zendrop_tests)
 
-# Standard FHS install rules for native .deb packaging
+# Standard FHS install rules for native .deb & AppStream packaging
 include(GNUInstallDirs)
 install(TARGETS zendrop RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES assets/desktop/io.github.zendrop.ZenDrop.desktop
         DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
-install(FILES assets/icons/zendrop.svg
+install(FILES assets/metainfo/io.github.zendrop.ZenDrop.metainfo.xml
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo")
+install(FILES assets/icons/zendrop.svg assets/icons/io.github.zendrop.ZenDrop.svg
         DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
+install(FILES assets/icons/io.github.zendrop.ZenDrop-symbolic.svg
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/symbolic/apps")
+foreach(ICON_SZ IN ITEMS 16 24 32 48 64 128 256 512)
+    install(FILES
+        "assets/icons/hicolor/${ICON_SZ}x${ICON_SZ}/apps/io.github.zendrop.ZenDrop.png"
+        "assets/icons/hicolor/${ICON_SZ}x${ICON_SZ}/apps/zendrop.png"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${ICON_SZ}x${ICON_SZ}/apps")
+endforeach()
 install(PROGRAMS assets/thunar/install-thunar-action.sh assets/thunar/uninstall-thunar-action.sh
         DESTINATION "${CMAKE_INSTALL_DATADIR}/zendrop/thunar")

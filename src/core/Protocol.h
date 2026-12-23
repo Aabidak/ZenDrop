@@ -16,6 +16,7 @@ constexpr uint32_t kMaxControlFrameBytes = 256 * 1024;
 constexpr uint32_t kMaxChunkFrameBytes = 256 * 1024;
 constexpr uint32_t kDefaultChunkBytes = 64 * 1024;
 constexpr int kMaxFilesPerTransfer = 4096;
+constexpr qint64 kMaxSingleTransferBytes = 64LL * 1024 * 1024 * 1024; // 64 GiB manifest cap (overflow guard)
 constexpr qint64 kTimestampSkewSec = 120;
 constexpr int kRequestExpirySec = 45;
 

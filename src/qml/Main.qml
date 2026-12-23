@@ -14,8 +14,12 @@ ApplicationWindow {
 
     property int currentTab: 0
     property string selectedConflictPolicy: App.settings.conflictPolicy || "keep_both"
+    readonly property bool zendropOn: App.settings.zendropEnabled !== false
+    property bool shuttingDown: false
 
-    Theme { id: theme }
+    Component.onDestruction: shuttingDown = true
+
+    property Theme theme: Theme {}
 
     Connections {
         target: App
@@ -29,7 +33,7 @@ ApplicationWindow {
         }
     }
 
-    // Keyboard navigation shortcuts (Ctrl+1..5, Ctrl+R refresh)
+    // Accessible keyboard navigation shortcuts (Ctrl+1..5, Ctrl+R refresh, Escape dismiss)
     Shortcut { sequence: "Ctrl+1"; onActivated: win.currentTab = 0 }
     Shortcut { sequence: "Ctrl+2"; onActivated: win.currentTab = 1 }
     Shortcut { sequence: "Ctrl+3"; onActivated: win.currentTab = 2 }
@@ -38,11 +42,14 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+R"; onActivated: App.refreshDiscovery() }
     Shortcut { sequence: "Escape"; onActivated: App.dismissActiveOverlay() }
 
-    // First-launch onboarding gate
-    OnboardingView {
+    // First-launch onboarding gate (loaded lazily only prior to onboarding completion)
+    Loader {
         anchors.fill: parent
-        visible: !App.onboardingCompleted
-        theme: theme
+        active: !win.shuttingDown && !App.onboardingCompleted
+        visible: active
+        sourceComponent: OnboardingView {
+            theme: win.theme
+        }
     }
 
     // Main coherent application shell
@@ -53,7 +60,7 @@ ApplicationWindow {
 
         // Left navigation rail
         Rectangle {
-            Layout.preferredWidth: 218
+            Layout.preferredWidth: 222
             Layout.fillHeight: true
             color: theme.sidebarBg
 
@@ -62,28 +69,18 @@ ApplicationWindow {
                 anchors.margins: 14
                 spacing: 6
 
-                // Brand lockup
+                // Brand lockup with new original Meniscus Drop logo
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.bottomMargin: 12
-                    spacing: 10
+                    spacing: 11
 
-                    Rectangle {
-                        width: 34
-                        height: 34
-                        radius: 10
-                        color: theme.accentSoft
-                        border.width: 1
-                        border.color: theme.accentBorder
-
-                        Image {
-                            anchors.centerIn: parent
-                            width: 20
-                            height: 20
-                            source: "qrc:/icons/zendrop.svg"
-                            sourceSize: Qt.size(40, 40)
-                            smooth: true
-                        }
+                    Image {
+                        width: 36
+                        height: 36
+                        source: theme.appLogoSource
+                        sourceSize: Qt.size(72, 72)
+                        smooth: true
                     }
 
                     ColumnLayout {
@@ -96,82 +93,78 @@ ApplicationWindow {
                         }
                         Text {
                             text: "Share seamlessly"
-                            font.pixelSize: 10
+                            font.pixelSize: 11
                             color: theme.textSecondary
                         }
                     }
                 }
 
-                // Navigation items
+                // Navigation items (focusable for keyboard Tab navigation)
                 Repeater {
                     model: [
                         { idx: 0, glyph: "◎", label: "Nearby", badge: App.peers.length > 0 ? String(App.peers.length) : "" },
-                        { idx: 1, glyph: "↗", label: "Send & Session", badge: App.selectedFiles.length > 0 ? String(App.selectedFiles.length) : "" },
+                        { idx: 1, glyph: "↗", label: "Send Files", badge: App.selectedFiles.length > 0 ? String(App.selectedFiles.length) : "" },
                         { idx: 2, glyph: "⇅", label: "Transfers", badge: App.transfers.length > 0 ? String(App.transfers.length) : "" },
                         { idx: 3, glyph: "◈", label: "Trusted Devices", badge: App.trustedPeers.length > 0 ? String(App.trustedPeers.length) : "" },
                         { idx: 4, glyph: "⚙", label: "Settings", badge: "" }
                     ]
-                    delegate: Rectangle {
+                    delegate: AbstractButton {
+                        id: navBtn
                         required property var modelData
                         readonly property bool active: win.currentTab === modelData.idx
                         Layout.fillWidth: true
                         implicitHeight: 38
-                        radius: theme.radiusSm
-                        color: active ? theme.accentSoft : (navMouse.containsMouse ? theme.surface : "transparent")
-                        border.width: active ? 1 : 0
-                        border.color: theme.accentBorder
+                        focusPolicy: Qt.TabFocus
+                        onClicked: win.currentTab = modelData.idx
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 10
+                        background: Rectangle {
+                            radius: theme.radiusSm
+                            color: navBtn.active ? theme.accentSoft : (navBtn.hovered ? theme.surface : "transparent")
+                            border.width: (navBtn.active || navBtn.activeFocus) ? 1 : 0
+                            border.color: navBtn.activeFocus ? theme.accent : theme.accentBorder
+                        }
+
+                        contentItem: RowLayout {
                             spacing: 10
-
+                            Item { width: 2 }
                             Text {
-                                text: modelData.glyph
+                                text: navBtn.modelData.glyph
                                 font.pixelSize: 14
-                                color: active ? theme.accent : theme.textSecondary
+                                color: navBtn.active ? theme.accent : theme.textSecondary
                             }
                             Text {
-                                text: modelData.label
+                                text: navBtn.modelData.label
                                 font.pixelSize: 13
-                                font.weight: active ? Font.DemiBold : Font.Normal
-                                color: active ? theme.textPrimary : theme.textSecondary
+                                font.weight: navBtn.active ? Font.DemiBold : Font.Normal
+                                color: navBtn.active ? theme.textPrimary : theme.textSecondary
                                 Layout.fillWidth: true
                             }
                             Rectangle {
-                                visible: modelData.badge.length > 0
+                                visible: navBtn.modelData.badge.length > 0
                                 radius: 99
-                                color: active ? theme.accent : theme.surfaceElevated
+                                color: navBtn.active ? theme.accent : theme.surfaceElevated
                                 implicitWidth: Math.max(20, badgeLbl.implicitWidth + 10)
                                 implicitHeight: 18
                                 Text {
                                     id: badgeLbl
                                     anchors.centerIn: parent
-                                    text: modelData.badge
+                                    text: navBtn.modelData.badge
                                     font.pixelSize: 10
                                     font.weight: Font.DemiBold
-                                    color: active ? theme.onAccent : theme.textSecondary
+                                    color: navBtn.active ? theme.onAccent : theme.textSecondary
                                 }
                             }
-                        }
-
-                        MouseArea {
-                            id: navMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: win.currentTab = modelData.idx
+                            Item { width: 2 }
                         }
                     }
                 }
 
                 Item { Layout.fillHeight: true }
 
-                // Compact live local node status card
+                // Compact local node status card with direct ZenDrop On / Off master switch
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 68
+                    implicitHeight: 74
                     radius: theme.radiusMd
                     color: theme.surface
                     border.width: 1
@@ -189,9 +182,11 @@ ApplicationWindow {
                                 width: 8
                                 height: 8
                                 radius: 4
-                                color: App.activeSession.state === "connected"
-                                       ? theme.success
-                                       : (App.settings.discoverable ? theme.accent : theme.textMuted)
+                                color: !win.zendropOn
+                                       ? theme.textMuted
+                                       : (App.activeSession.state === "connected"
+                                          ? theme.success
+                                          : (App.settings.discoverable ? theme.accent : theme.textSecondary))
                             }
                             Text {
                                 text: App.settings.deviceName || "Linux Device"
@@ -201,15 +196,28 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
+                            ZenSwitch {
+                                theme: theme
+                                checked: win.zendropOn
+                                onToggled: function(v) { App.setSetting("zendropEnabled", v) }
+                            }
                         }
                         Text {
-                            text: (App.localAddress || "Local LAN") + ":" + App.listenPort
+                            text: !win.zendropOn
+                                  ? "ZenDrop Off · Network halted"
+                                  : ((App.localAddress || "Local LAN") + ":" + App.listenPort)
                             font.family: "monospace"
                             font.pixelSize: 10
                             color: theme.textSecondary
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                         Text {
-                            text: "v" + App.version + " · TLS 1.3 mTLS"
+                            text: !win.zendropOn
+                                  ? "Turn on to share nearby"
+                                  : ((App.settings.discoverable && App.settings.allowIncomingRequests !== false)
+                                     ? "Visible on LAN · TLS 1.3"
+                                     : "Hidden · TLS 1.3 mTLS")
                             font.pixelSize: 10
                             color: theme.textMuted
                         }
@@ -242,7 +250,7 @@ ApplicationWindow {
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 16
+                    anchors.leftMargin: 18
                     anchors.rightMargin: 12
                     spacing: 10
 
@@ -261,7 +269,13 @@ ApplicationWindow {
                         implicitHeight: 24
                         onClicked: App.clearBanner()
                         background: Rectangle { color: "transparent" }
-                        contentItem: Text { text: parent.text; font.pixelSize: 15; color: theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Text {
+                            text: parent.text
+                            font.pixelSize: 15
+                            color: theme.textSecondary
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
                     }
                 }
 
@@ -274,40 +288,64 @@ ApplicationWindow {
                 }
             }
 
-            // Active view stack
-            StackLayout {
+            // Memory-optimized lazy view loader: only the active tab's QML tree is instantiated!
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: win.currentTab
 
-                NearbyView {
-                    theme: theme
-                    pageActive: win.currentTab === 0 && win.visible
-                    onOpenSendRequested: win.currentTab = 1
+                Loader {
+                    anchors.fill: parent
+                    active: !win.shuttingDown && win.currentTab === 0
+                    visible: active
+                    sourceComponent: NearbyView {
+                        theme: win.theme
+                        pageActive: win.currentTab === 0 && win.visible
+                        onOpenSendRequested: win.currentTab = 1
+                    }
                 }
-                SendView {
-                    theme: theme
-                    onChooseDeviceRequested: win.currentTab = 0
+                Loader {
+                    anchors.fill: parent
+                    active: !win.shuttingDown && win.currentTab === 1
+                    visible: active
+                    sourceComponent: SendView {
+                        theme: win.theme
+                        onChooseDeviceRequested: win.currentTab = 0
+                    }
                 }
-                TransfersView {
-                    theme: theme
+                Loader {
+                    anchors.fill: parent
+                    active: !win.shuttingDown && win.currentTab === 2
+                    visible: active
+                    sourceComponent: TransfersView {
+                        theme: win.theme
+                    }
                 }
-                TrustedView {
-                    theme: theme
+                Loader {
+                    anchors.fill: parent
+                    active: !win.shuttingDown && win.currentTab === 3
+                    visible: active
+                    sourceComponent: TrustedView {
+                        theme: win.theme
+                    }
                 }
-                SettingsView {
-                    theme: theme
+                Loader {
+                    anchors.fill: parent
+                    active: !win.shuttingDown && win.currentTab === 4
+                    visible: active
+                    sourceComponent: SettingsView {
+                        theme: win.theme
+                    }
                 }
             }
         }
     }
 
-    // In-window incoming connection request fallback dialog (accessible even when animations are disabled or DND/fullscreen suppressed overlay)
+    // In-window incoming connection request dialog (used when animations are Off, reducedMotion is On, or DND/fullscreen suppressed overlay)
     Popup {
         id: inAppRequestPopup
         visible: Boolean(App.pendingRequest.sessionId) && (!App.settings.animationsEnabled || App.settings.reducedMotion)
         anchors.centerIn: parent
-        width: 420
+        width: 432
         modal: true
         closePolicy: Popup.NoAutoClose
         padding: 22
@@ -315,26 +353,75 @@ ApplicationWindow {
         background: Rectangle {
             radius: theme.radiusLg
             color: theme.surface
-            border.width: 1.5
-            border.color: theme.accent
+            border.width: 1
+            border.color: theme.accentBorder
         }
 
         ColumnLayout {
             anchors.fill: parent
             spacing: 12
-            Text {
-                text: "Incoming Connection Request"
-                font.pixelSize: 16
-                font.weight: Font.DemiBold
-                color: theme.textPrimary
-            }
-            Text {
-                text: (App.pendingRequest.peerName || "Nearby device") + " (" + (App.pendingRequest.trusted ? "Trusted" : "Unverified") + ") wants to establish an encrypted session."
-                font.pixelSize: 12
-                color: theme.textSecondary
-                wrapMode: Text.WordWrap
+
+            RowLayout {
                 Layout.fillWidth: true
+                spacing: 10
+                Image {
+                    width: 34
+                    height: 34
+                    source: theme.appLogoSource
+                    sourceSize: Qt.size(68, 68)
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text {
+                        text: App.pendingRequest.peerName || "Nearby Device"
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        color: theme.textPrimary
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        text: (App.pendingRequest.trusted ? "Trusted device" : (App.pendingRequest.qrVerified ? "QR-verified device" : "Unverified nearby peer")) +
+                              ((App.pendingRequest.fileCount || 0) > 0
+                               ? (" · " + App.pendingRequest.fileCount + " file(s) · " + App.pendingRequest.totalSizeText)
+                               : " · Encrypted session request")
+                        font.pixelSize: 12
+                        color: theme.textSecondary
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
             }
+
+            Rectangle {
+                visible: Boolean(App.pendingRequest.fileNames) && App.pendingRequest.fileNames.length > 0
+                Layout.fillWidth: true
+                implicitHeight: Math.min(96, reqPreviewCol.implicitHeight + 16)
+                radius: theme.radiusSm
+                color: theme.surfaceElevated
+                border.width: 1
+                border.color: theme.border
+                ColumnLayout {
+                    id: reqPreviewCol
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 2
+                    Repeater {
+                        model: App.pendingRequest.fileNames || []
+                        delegate: Text {
+                            required property string modelData
+                            text: modelData
+                            font.family: "monospace"
+                            font.pixelSize: 11
+                            color: theme.textPrimary
+                            elide: Text.ElideMiddle
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+            }
+
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: 38
@@ -346,17 +433,45 @@ ApplicationWindow {
                     anchors.fill: parent
                     anchors.leftMargin: 12
                     anchors.rightMargin: 12
-                    Text { text: "TLS 1.3 Security Code"; font.pixelSize: 11; color: theme.textSecondary }
+                    Text { text: "Confirmation code"; font.pixelSize: 11; color: theme.textSecondary }
                     Item { Layout.fillWidth: true }
                     Text { text: App.pendingRequest.sasCode || ""; font.family: "monospace"; font.pixelSize: 14; font.weight: Font.Bold; color: theme.accent }
                 }
             }
+
             CheckBox {
                 visible: !Boolean(App.pendingRequest.trusted)
                 checked: inAppRequestPopup.trustCheck
                 onToggled: inAppRequestPopup.trustCheck = checked
-                text: "Trust this device's identity"
+                text: "Remember this device"
+                padding: 0
+                spacing: 8
+                indicator: Rectangle {
+                    implicitWidth: 16
+                    implicitHeight: 16
+                    radius: 4
+                    y: (parent.height - height) / 2
+                    color: parent.checked ? theme.accent : "transparent"
+                    border.width: 1.5
+                    border.color: parent.checked ? theme.accent : theme.borderStrong
+                    Text {
+                        anchors.centerIn: parent
+                        visible: parent.parent.checked
+                        text: "✓"
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: theme.onAccent
+                    }
+                }
+                contentItem: Text {
+                    text: parent.text
+                    leftPadding: parent.indicator.width + 10
+                    font.pixelSize: 12
+                    color: theme.textSecondary
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
@@ -380,20 +495,20 @@ ApplicationWindow {
         }
     }
 
-    // Incoming file transfer consent dialog (always shows file metadata + conflict action)
+    // Incoming file transfer consent dialog (always shows file names, count, size + conflict resolution)
     Popup {
         id: transferConsentPopup
         visible: Boolean(App.pendingTransferOffer.transferId)
         anchors.centerIn: parent
-        width: 450
+        width: 452
         modal: true
         closePolicy: Popup.NoAutoClose
         padding: 22
         background: Rectangle {
             radius: theme.radiusLg
             color: theme.surface
-            border.width: 1.5
-            border.color: theme.accent
+            border.width: 1
+            border.color: theme.accentBorder
         }
 
         ColumnLayout {
@@ -401,13 +516,13 @@ ApplicationWindow {
             spacing: 12
 
             Text {
-                text: "Incoming File Transfer"
+                text: "Incoming Files"
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
                 color: theme.textPrimary
             }
             Text {
-                text: (App.pendingTransferOffer.peerName || "Connected peer") + " wants to send " +
+                text: (App.pendingTransferOffer.peerName || "Connected peer") + " wants to share " +
                       (App.pendingTransferOffer.fileCount || 0) + " file(s) (" + (App.pendingTransferOffer.totalSizeText || "0 B") + ")."
                 font.pixelSize: 12
                 color: theme.textSecondary
@@ -431,7 +546,7 @@ ApplicationWindow {
                         model: App.pendingTransferOffer.fileNames || []
                         delegate: Text {
                             required property string modelData
-                            text: "• " + modelData
+                            text: modelData
                             font.family: "monospace"
                             font.pixelSize: 11
                             color: theme.textPrimary
@@ -478,7 +593,7 @@ ApplicationWindow {
                 Button {
                     Layout.fillWidth: true
                     implicitHeight: 36
-                    text: "Accept & Save"
+                    text: "Save Files"
                     onClicked: {
                         App.acceptTransferOffer(App.pendingTransferOffer.transferId, win.selectedConflictPolicy)
                         win.currentTab = 2

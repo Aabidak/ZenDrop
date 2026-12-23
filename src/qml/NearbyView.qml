@@ -8,10 +8,20 @@ Item {
     property bool pageActive: true
     signal openSendRequested()
 
+    readonly property bool zendropOn: App.settings.zendropEnabled !== false
     readonly property bool isRadar: (App.settings.discoveryViewMode || "radar") === "radar"
-    readonly property bool discoverable: Boolean(App.settings.discoverable) && !Boolean(App.settings.hiddenTrustedOnly)
+    readonly property bool discoverable: zendropOn && Boolean(App.settings.discoverable) && !Boolean(App.settings.hiddenTrustedOnly) && (App.settings.allowIncomingRequests !== false)
     property bool showManualSheet: false
     property bool showQrSheet: false
+    property int sweepEpoch: 0
+
+    Connections {
+        target: App
+        function onNetworkChanged() {
+            if (root.zendropOn && root.pageActive && !theme.reducedMotion)
+                sweepAnim.restart()
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -33,9 +43,11 @@ Item {
                     color: theme.textPrimary
                 }
                 Text {
-                    text: discoverable
-                          ? ("Discoverable as " + App.settings.deviceName + " · " + (App.localAddress || "Local LAN") + ":" + App.listenPort)
-                          : ("Hidden mode · Listening on port " + App.listenPort + " · Enable Receive to appear nearby")
+                    text: !root.zendropOn
+                          ? "ZenDrop is turned off · Local discovery and incoming connections are paused"
+                          : (discoverable
+                             ? ("Visible as " + App.settings.deviceName + " · " + (App.localAddress || "Local LAN") + ":" + App.listenPort)
+                             : ("Hidden on network · Listening on port " + App.listenPort + " · Enable Receive to appear nearby"))
                     font.pixelSize: 12
                     color: theme.textSecondary
                     elide: Text.ElideRight
@@ -232,6 +244,10 @@ Item {
                         theme: root.theme
                         checked: root.discoverable
                         onToggled: function(v) {
+                            if (v && !root.zendropOn)
+                                App.setSetting("zendropEnabled", true)
+                            if (v && App.settings.allowIncomingRequests === false)
+                                App.setSetting("allowIncomingRequests", true)
                             App.setSetting("hiddenTrustedOnly", false)
                             App.setSetting("discoverable", v)
                         }
@@ -250,10 +266,48 @@ Item {
             border.color: theme.border
             clip: true
 
+            // DISABLED STATE
+            ColumnLayout {
+                visible: !root.zendropOn
+                anchors.centerIn: parent
+                spacing: 10
+
+                Image {
+                    Layout.alignment: Qt.AlignHCenter
+                    width: 52
+                    height: 52
+                    opacity: 0.72
+                    source: theme.appLogoSource
+                    sourceSize: Qt.size(104, 104)
+                }
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: "ZenDrop is turned off"
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    color: theme.textPrimary
+                }
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: "Advertising, network discovery, and incoming connection listeners are halted."
+                    font.pixelSize: 12
+                    color: theme.textSecondary
+                }
+                Button {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: "Turn On ZenDrop"
+                    implicitHeight: 36
+                    implicitWidth: 156
+                    onClicked: App.setSetting("zendropEnabled", true)
+                    background: Rectangle { radius: theme.radiusSm; color: theme.accent }
+                    contentItem: Text { text: parent.text; font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.onAccent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+            }
+
             // RADAR MODE
             Item {
                 anchors.fill: parent
-                visible: root.isRadar
+                visible: root.zendropOn && root.isRadar
 
                 // Concentric ambient rings (active ONLY when visible + window active + not reduced motion)
                 Item {
@@ -276,7 +330,7 @@ Item {
                         }
                     }
 
-                    // Gentle expanding discovery pulse (paused when window inactive or reducedMotion)
+                    // Bounded entrance/refresh discovery sweep (2 sweeps then settles to 0% CPU / 0 FPS idle!)
                     Rectangle {
                         id: pulseRing
                         anchors.centerIn: parent
@@ -287,23 +341,29 @@ Item {
                         border.width: 1.5
                         border.color: theme.accent
                         opacity: 0.0
-                        visible: root.pageActive && !theme.reducedMotion
+                        visible: root.zendropOn && root.pageActive && !theme.reducedMotion && sweepAnim.running
 
                         ParallelAnimation {
-                            running: root.isRadar && root.pageActive && !theme.reducedMotion && Qt.application.state === Qt.ApplicationActive
-                            loops: Animation.Infinite
+                            id: sweepAnim
+                            running: false
+                            loops: 2
                             NumberAnimation {
                                 target: pulseRing
                                 property: "width"
                                 from: Math.max(60, radarCenter.width * 0.22)
                                 to: Math.max(180, radarCenter.width * 0.94)
-                                duration: 2600
+                                duration: 1800
                                 easing.type: Easing.OutCubic
                             }
                             SequentialAnimation {
-                                NumberAnimation { target: pulseRing; property: "opacity"; from: 0.0; to: 0.36; duration: 400 }
-                                NumberAnimation { target: pulseRing; property: "opacity"; from: 0.36; to: 0.0; duration: 2200 }
+                                NumberAnimation { target: pulseRing; property: "opacity"; from: 0.0; to: 0.34; duration: 320 }
+                                NumberAnimation { target: pulseRing; property: "opacity"; from: 0.34; to: 0.0; duration: 1480 }
                             }
+                        }
+
+                        Component.onCompleted: {
+                            if (root.zendropOn && root.pageActive && !theme.reducedMotion)
+                                sweepAnim.start()
                         }
                     }
 
@@ -425,7 +485,7 @@ Item {
             // ACCESSIBLE COMPACT LIST MODE
             Item {
                 anchors.fill: parent
-                visible: !root.isRadar
+                visible: root.zendropOn && !root.isRadar
 
                 ListView {
                     anchors.fill: parent
