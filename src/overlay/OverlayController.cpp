@@ -20,7 +20,7 @@ OverlayController::OverlayController(QQmlEngine* engine,
                                      CaelestiaThemeAdapter* caelestia,
                                      const RuntimeEnvironment& env,
                                      QObject* parent)
-    : QObject(parent), m_config(config), m_caelestia(caelestia), m_env(env) {
+    : IOverlayHost(parent), m_config(config), m_caelestia(caelestia), m_env(env) {
     attachQmlEngine(engine);
 
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
@@ -574,6 +574,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
             waveWin->setProperty("snapshotEpoch", m_snapshotEpoch);
             waveWin->setProperty("reducedMotion", cfg.reducedMotion);
             waveWin->setProperty("intensity", cfg.animationIntensity);
+            waveWin->setProperty("frostedBlur", cfg.frostedBlurStrength);
             waveWin->setProperty("totalDurationSec", totalWaveSec);
             waveWin->setProperty("freezeAtSec", spec.freezeAtMs >= 0 ? (static_cast<double>(spec.freezeAtMs) / 1000.0) : -1.0);
             waveWin->setProperty("glassAccent", primaryCol);

@@ -53,9 +53,11 @@ Window {
     readonly property bool isDarkCard: isDarkTheme
 
     // State-aware refined accent resolution across all 8 notification states
+    // Both "Connected to ..." (confirmed / waveMode === 1) and "Transfer complete" (completed / waveMode === 2)
+    // use semantic emerald green so active connection status never renders red/pink on warm wallpapers.
     readonly property color stateAccent: {
-        if (stateKind === "completed" || waveMode === 2)
-            return isDarkCard ? "#34d399" : "#0d9468"
+        if (stateKind === "confirmed" || stateKind === "completed" || waveMode === 1 || waveMode === 2)
+            return isDarkCard ? "#22c55e" : "#16a34a"
         if (stateKind === "failed" || waveMode === 5)
             return isDarkCard ? "#f87171" : "#dc2626"
         if (stateKind === "declined" || stateKind === "cancelled" || waveMode === 4 || waveMode === 6)

@@ -100,7 +100,8 @@ void DiscoveryService::startBrowsing() {
     }
 
     startAvahiBrowse();
-    m_expiryTimer.start();
+    if (!m_peers.isEmpty() && !m_expiryTimer.isActive())
+        m_expiryTimer.start();
     if (m_discoverable)
         sendMulticastBeacon(false);
 }
@@ -121,6 +122,11 @@ void DiscoveryService::stopBrowsing() {
 void DiscoveryService::stopAll() {
     setDiscoverable(false);
     stopBrowsing();
+    if (m_beaconSender) {
+        m_beaconSender->close();
+        m_beaconSender->deleteLater();
+        m_beaconSender = nullptr;
+    }
 }
 
 void DiscoveryService::refreshNow() {
@@ -281,10 +287,12 @@ void DiscoveryService::sendMulticastBeacon(bool goodbye) {
     obj[QStringLiteral("bye")] = goodbye;
 
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
-    QUdpSocket sender;
-    sender.setSocketOption(QAbstractSocket::MulticastTtlOption, 1);
-    sender.setSocketOption(QAbstractSocket::MulticastLoopbackOption, 1);
-    sender.writeDatagram(payload, m_multicastGroup, m_multicastPort);
+    if (!m_beaconSender) {
+        m_beaconSender = new QUdpSocket(this);
+        m_beaconSender->setSocketOption(QAbstractSocket::MulticastTtlOption, 1);
+        m_beaconSender->setSocketOption(QAbstractSocket::MulticastLoopbackOption, 1);
+    }
+    m_beaconSender->writeDatagram(payload, m_multicastGroup, m_multicastPort);
 }
 
 void DiscoveryService::onUdpReadyRead() {
@@ -364,6 +372,8 @@ void DiscoveryService::upsertPeer(const DiscoveredPeer& incoming) {
     DiscoveredPeer next = incoming;
     next.trusted = m_trustedMap.value(incoming.deviceId, false);
     m_peers.insert(next.deviceId, next);
+    if (m_browsing && !m_expiryTimer.isActive())
+        m_expiryTimer.start();
 
     const bool metadataChanged = !existed ||
         prev.displayName != next.displayName ||
@@ -391,6 +401,9 @@ void DiscoveryService::expireStalePeers(qint64 nowMs) {
         } else {
             ++it;
         }
+    }
+    if (m_peers.isEmpty() && m_expiryTimer.isActive()) {
+        m_expiryTimer.stop();
     }
     if (!removed.isEmpty()) {
         recomputeDisambiguatedNames();

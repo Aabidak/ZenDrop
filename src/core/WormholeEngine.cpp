@@ -351,8 +351,14 @@ bool extractZipSafely(const QString& zipPath,
         if (errOut) *errOut = QStringLiteral("Cannot open received bundle archive");
         return false;
     }
-    const QByteArray buf = zf.readAll();
-    zf.close();
+    const qint64 totalLen = zf.size();
+    constexpr qint64 kMaxZipFileBytes = 512LL * 1024 * 1024;
+    constexpr qint64 kMaxExtractBytes = 2LL * 1024 * 1024 * 1024;
+    constexpr int kMaxZipEntries = 4096;
+    if (totalLen < 22 || totalLen > kMaxZipFileBytes) {
+        if (errOut) *errOut = QStringLiteral("Bundle archive size invalid or exceeds 512 MiB limit");
+        return false;
+    }
 
     const QString cleanRoot = sanitizeRelOrEmpty(rootFolderName.isEmpty() ? QStringLiteral("Remote_Bundle") : rootFolderName);
     if (cleanRoot.isEmpty()) {
@@ -376,36 +382,57 @@ bool extractZipSafely(const QString& zipPath,
     if (!SafeFs::ensureSafeDirectoryNoSymlinks(targetBaseDir, rootRelUsed, errOut))
         return false;
 
-    int pos = 0;
-    const int totalLen = buf.size();
-    const auto* raw = reinterpret_cast<const uchar*>(buf.constData());
+    qint64 pos = 0;
     qint64 extractedTotal = 0;
-    constexpr qint64 kMaxExtractBytes = 2LL * 1024 * 1024 * 1024;
+    int entryCount = 0;
 
     while (pos + 4 <= totalLen) {
-        const quint32 sig = qFromLittleEndian<quint32>(raw + pos);
+        if (!zf.seek(pos)) {
+            if (errOut) *errOut = QStringLiteral("Seek failure while reading received bundle");
+            return false;
+        }
+        uchar sigBuf[4]{};
+        if (zf.read(reinterpret_cast<char*>(sigBuf), 4) != 4) {
+            if (errOut) *errOut = QStringLiteral("Read failure while scanning received bundle");
+            return false;
+        }
+        const quint32 sig = qFromLittleEndian<quint32>(sigBuf);
         if (sig == 0x02014b50U || sig == 0x06054b50U)
             break; // Reached central directory
         if (sig != 0x04034b50U || pos + 30 > totalLen) {
             if (errOut) *errOut = QStringLiteral("Malformed ZIP header in received bundle");
             return false;
         }
-        const quint16 flags = qFromLittleEndian<quint16>(raw + pos + 6);
+        if (++entryCount > kMaxZipEntries) {
+            if (errOut) *errOut = QStringLiteral("Archive entry count exceeds 4096-file limit");
+            return false;
+        }
+
+        uchar hdrBuf[26]{};
+        if (zf.read(reinterpret_cast<char*>(hdrBuf), 26) != 26) {
+            if (errOut) *errOut = QStringLiteral("Truncated ZIP entry header in received bundle");
+            return false;
+        }
+        const quint16 flags = qFromLittleEndian<quint16>(hdrBuf + 2);
         if ((flags & 0x0008U) != 0) {
             if (errOut) *errOut = QStringLiteral("Streaming data-descriptor ZIP archives are rejected for safety");
             return false;
         }
-        const quint16 method = qFromLittleEndian<quint16>(raw + pos + 8);
-        const quint32 expCrc = qFromLittleEndian<quint32>(raw + pos + 14);
-        const quint32 compSz = qFromLittleEndian<quint32>(raw + pos + 18);
-        const quint32 uncompSz = qFromLittleEndian<quint32>(raw + pos + 22);
-        const quint16 nameLen = qFromLittleEndian<quint16>(raw + pos + 26);
-        const quint16 extraLen = qFromLittleEndian<quint16>(raw + pos + 28);
+        const quint16 method = qFromLittleEndian<quint16>(hdrBuf + 4);
+        const quint32 expCrc = qFromLittleEndian<quint32>(hdrBuf + 10);
+        const quint32 compSz = qFromLittleEndian<quint32>(hdrBuf + 14);
+        const quint32 uncompSz = qFromLittleEndian<quint32>(hdrBuf + 18);
+        const quint16 nameLen = qFromLittleEndian<quint16>(hdrBuf + 22);
+        const quint16 extraLen = qFromLittleEndian<quint16>(hdrBuf + 24);
 
-        const qint64 dataStart = static_cast<qint64>(pos) + 30 + nameLen + extraLen;
+        const qint64 dataStart = pos + 30 + nameLen + extraLen;
         const qint64 nextPos = dataStart + compSz;
         if (dataStart > totalLen || nextPos > totalLen) {
             if (errOut) *errOut = QStringLiteral("Truncated ZIP entry in received bundle");
+            return false;
+        }
+        if (uncompSz > 256U * 1024U * 1024U) {
+            if (errOut) *errOut = QStringLiteral("Single bundle entry exceeds 256 MiB safety limit");
             return false;
         }
         extractedTotal += uncompSz;
@@ -414,8 +441,13 @@ bool extractZipSafely(const QString& zipPath,
             return false;
         }
 
-        const QString rawEntryName = QString::fromUtf8(buf.constData() + pos + 30, nameLen);
-        pos = static_cast<int>(nextPos);
+        const QByteArray nameBytes = zf.read(nameLen);
+        if (nameBytes.size() != nameLen) {
+            if (errOut) *errOut = QStringLiteral("Truncated entry filename in received bundle");
+            return false;
+        }
+        const QString rawEntryName = QString::fromUtf8(nameBytes);
+        pos = nextPos;
         if (rawEntryName.endsWith(QLatin1Char('/')))
             continue;
 
@@ -425,13 +457,23 @@ bool extractZipSafely(const QString& zipPath,
             return false;
         }
 
+        if (!zf.seek(dataStart)) {
+            if (errOut) *errOut = QStringLiteral("Failed to seek to compressed entry payload");
+            return false;
+        }
+        const QByteArray compBytes = compSz > 0 ? zf.read(compSz) : QByteArray();
+        if (static_cast<quint32>(compBytes.size()) != compSz) {
+            if (errOut) *errOut = QStringLiteral("Truncated compressed payload in received bundle");
+            return false;
+        }
+
         QByteArray outBytes;
         if (method == 0) {
             if (compSz != uncompSz) {
                 if (errOut) *errOut = QStringLiteral("Invalid stored entry length in archive");
                 return false;
             }
-            outBytes = buf.mid(static_cast<int>(dataStart), static_cast<int>(compSz));
+            outBytes = compBytes;
         } else if (method == 8) {
             outBytes.resize(static_cast<int>(uncompSz));
             z_stream zs{};
@@ -439,7 +481,7 @@ bool extractZipSafely(const QString& zipPath,
                 if (errOut) *errOut = QStringLiteral("zlib inflateInit2 failed");
                 return false;
             }
-            zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(buf.constData() + dataStart));
+            zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(compBytes.constData()));
             zs.avail_in = compSz;
             zs.next_out = reinterpret_cast<Bytef*>(outBytes.data());
             zs.avail_out = uncompSz;
@@ -692,23 +734,29 @@ bool WormholeEngine::spake2SymmetricStart(const QByteArray& password,
         if (errOut) *errOut = QStringLiteral("libsodium unavailable for SPAKE2");
         return false;
     }
-    const QByteArray pwExpanded = hkdfSha256(password, 48, QByteArrayLiteral("SPAKE2 pw"));
-    const QByteArray pwScalarLe = bigEndianModLToLittleEndian32(pwExpanded, false);
-    const QByteArray xyScalarLe = bigEndianModLToLittleEndian32(randomBytes(48), true);
+    QByteArray pwExpanded = hkdfSha256(password, 48, QByteArrayLiteral("SPAKE2 pw"));
+    QByteArray pwScalarLe = bigEndianModLToLittleEndian32(pwExpanded, false);
+    QByteArray xyScalarLe = bigEndianModLToLittleEndian32(randomBytes(48), true);
 
     unsigned char xyElem[32];
     unsigned char pwBlinding[32];
     unsigned char outElem[32];
-    if (s.scalarmultBaseNoclamp(xyElem, reinterpret_cast<const unsigned char*>(xyScalarLe.constData())) != 0 ||
-        s.scalarmultNoclamp(pwBlinding, reinterpret_cast<const unsigned char*>(pwScalarLe.constData()), kEd25519SymmetricS) != 0 ||
-        s.pointAdd(outElem, xyElem, pwBlinding) != 0) {
+    const bool ok =
+        s.scalarmultBaseNoclamp(xyElem, reinterpret_cast<const unsigned char*>(xyScalarLe.constData())) == 0 &&
+        s.scalarmultNoclamp(pwBlinding, reinterpret_cast<const unsigned char*>(pwScalarLe.constData()), kEd25519SymmetricS) == 0 &&
+        s.pointAdd(outElem, xyElem, pwBlinding) == 0;
+    OPENSSL_cleanse(pwExpanded.data(), static_cast<size_t>(pwExpanded.size()));
+    OPENSSL_cleanse(pwScalarLe.data(), static_cast<size_t>(pwScalarLe.size()));
+    OPENSSL_cleanse(xyElem, sizeof(xyElem));
+    OPENSSL_cleanse(pwBlinding, sizeof(pwBlinding));
+    if (!ok) {
+        OPENSSL_cleanse(xyScalarLe.data(), static_cast<size_t>(xyScalarLe.size()));
         if (errOut) *errOut = QStringLiteral("SPAKE2 scalar multiplication failed");
         return false;
     }
     if (privScalarLe32Out) *privScalarLe32Out = xyScalarLe;
+    OPENSSL_cleanse(xyScalarLe.data(), static_cast<size_t>(xyScalarLe.size()));
     if (pubMsg33Out) *pubMsg33Out = QByteArrayLiteral("S") + QByteArray(reinterpret_cast<const char*>(outElem), 32);
-    OPENSSL_cleanse(xyElem, sizeof(xyElem));
-    OPENSSL_cleanse(pwBlinding, sizeof(pwBlinding));
     return true;
 }
 
@@ -740,15 +788,22 @@ bool WormholeEngine::spake2SymmetricFinish(const QByteArray& password,
         return false;
     }
 
-    const QByteArray pwExpanded = hkdfSha256(password, 48, QByteArrayLiteral("SPAKE2 pw"));
-    const QByteArray pwScalarLe = bigEndianModLToLittleEndian32(pwExpanded, false);
+    QByteArray pwExpanded = hkdfSha256(password, 48, QByteArrayLiteral("SPAKE2 pw"));
+    QByteArray pwScalarLe = bigEndianModLToLittleEndian32(pwExpanded, false);
 
     unsigned char pwBlinding[32];
     unsigned char unblinded[32];
     unsigned char sharedPoint[32];
-    if (s.scalarmultNoclamp(pwBlinding, reinterpret_cast<const unsigned char*>(pwScalarLe.constData()), kEd25519SymmetricS) != 0 ||
-        s.pointSub(unblinded, reinterpret_cast<const unsigned char*>(peerElem.constData()), pwBlinding) != 0 ||
-        s.scalarmultNoclamp(sharedPoint, reinterpret_cast<const unsigned char*>(privScalarLe32.constData()), unblinded) != 0) {
+    const bool ok =
+        s.scalarmultNoclamp(pwBlinding, reinterpret_cast<const unsigned char*>(pwScalarLe.constData()), kEd25519SymmetricS) == 0 &&
+        s.pointSub(unblinded, reinterpret_cast<const unsigned char*>(peerElem.constData()), pwBlinding) == 0 &&
+        s.scalarmultNoclamp(sharedPoint, reinterpret_cast<const unsigned char*>(privScalarLe32.constData()), unblinded) == 0;
+    OPENSSL_cleanse(pwExpanded.data(), static_cast<size_t>(pwExpanded.size()));
+    OPENSSL_cleanse(pwScalarLe.data(), static_cast<size_t>(pwScalarLe.size()));
+    if (!ok) {
+        OPENSSL_cleanse(pwBlinding, sizeof(pwBlinding));
+        OPENSSL_cleanse(unblinded, sizeof(unblinded));
+        OPENSSL_cleanse(sharedPoint, sizeof(sharedPoint));
         if (errOut) *errOut = QStringLiteral("SPAKE2 shared point derivation failed");
         return false;
     }
@@ -1004,6 +1059,13 @@ void WormholeEngine::onWsSocketConnected() {
 
 void WormholeEngine::onWsSocketReadyRead() {
     if (!m_wsSocket) return;
+    static constexpr qsizetype kMaxWsPreUpgradeBytes = 32 * 1024;
+    static constexpr qsizetype kMaxWsPostUpgradeBytes = 1024 * 1024;
+    const qsizetype cap = m_wsUpgraded ? kMaxWsPostUpgradeBytes : kMaxWsPreUpgradeBytes;
+    if (m_wsRecvBuf.size() + m_wsSocket->bytesAvailable() > cap) {
+        transitionToTerminal(State::Failed, QStringLiteral("Mailbox control frame exceeded safety size limit."), QStringLiteral("errory"));
+        return;
+    }
     m_wsRecvBuf.append(m_wsSocket->readAll());
 
     if (!m_wsUpgraded) {
@@ -1432,8 +1494,9 @@ void WormholeEngine::handleDecryptedPeerAppJson(const QJsonObject& obj) {
             const QJsonObject fo = off.value(QStringLiteral("file")).toObject();
             const QString cleanName = sanitizeRelOrEmpty(fo.value(QStringLiteral("filename")).toString());
             const qint64 fsz = static_cast<qint64>(fo.value(QStringLiteral("filesize")).toDouble(-1));
-            if (cleanName.isEmpty() || fsz < 0) {
-                transitionToTerminal(State::Failed, QStringLiteral("Rejected unsafe or invalid remote filename."), QStringLiteral("scary"));
+            static constexpr qint64 kMaxRemoteSingleBytes = 64LL * 1024 * 1024 * 1024;
+            if (cleanName.isEmpty() || fsz < 0 || fsz > kMaxRemoteSingleBytes) {
+                transitionToTerminal(State::Failed, QStringLiteral("Rejected unsafe or oversized remote file offer."), QStringLiteral("scary"));
                 return;
             }
             m_offer.isDirectoryBundle = false;
@@ -1450,8 +1513,11 @@ void WormholeEngine::handleDecryptedPeerAppJson(const QJsonObject& obj) {
             const qint64 zsz = static_cast<qint64>(dObj.value(QStringLiteral("zipsize")).toDouble(-1));
             const qint64 rawSz = static_cast<qint64>(dObj.value(QStringLiteral("numbytes")).toDouble(zsz));
             const int nFiles = qMax(1, dObj.value(QStringLiteral("numfiles")).toInt(1));
-            if (cleanDir.isEmpty() || zsz < 0) {
-                transitionToTerminal(State::Failed, QStringLiteral("Rejected unsafe remote directory offer."), QStringLiteral("scary"));
+            static constexpr qint64 kMaxRemoteBundleZipBytes = 512LL * 1024 * 1024;
+            static constexpr qint64 kMaxRemoteBundleRawBytes = 2LL * 1024 * 1024 * 1024;
+            if (cleanDir.isEmpty() || zsz < 0 || zsz > kMaxRemoteBundleZipBytes ||
+                rawSz < 0 || rawSz > kMaxRemoteBundleRawBytes || nFiles > 4096) {
+                transitionToTerminal(State::Failed, QStringLiteral("Rejected unsafe or oversized remote directory offer."), QStringLiteral("scary"));
                 return;
             }
             m_offer.isDirectoryBundle = true;

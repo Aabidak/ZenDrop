@@ -11,6 +11,7 @@
 #include <QLocalSocket>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -133,12 +134,40 @@ bool SingleInstance::startListening(QString* errorOut) {
 }
 
 void SingleInstance::onNewConnection() {
+    static constexpr qsizetype kMaxIpcBytes = 65536;
     while (m_server && m_server->hasPendingConnections()) {
         QLocalSocket* client = m_server->nextPendingConnection();
         if (!client) continue;
-        auto handleData = [this, client]() {
-            const QByteArray raw = client->readAll().trimmed();
-            if (raw.isEmpty()) return;
+
+        // Defense-in-depth (CWE-284): verify peer UNIX credentials match our real UID
+        // even if XDG_RUNTIME_DIR fell back to a shared /tmp directory.
+        struct ucred cred{};
+        socklen_t credLen = sizeof(cred);
+        const qintptr sfd = client->socketDescriptor();
+        if (sfd < 0 ||
+            ::getsockopt(static_cast<int>(sfd), SOL_SOCKET, SO_PEERCRED, &cred, &credLen) != 0 ||
+            cred.uid != ::getuid()) {
+            client->abort();
+            client->deleteLater();
+            continue;
+        }
+
+        auto buf = std::make_shared<QByteArray>();
+        auto handleData = [this, client, buf]() {
+            if (client->bytesAvailable() + buf->size() > kMaxIpcBytes) {
+                client->abort();
+                return;
+            }
+            buf->append(client->readAll());
+            const int nl = buf->indexOf('\n');
+            if (nl < 0)
+                return;
+            const QByteArray raw = buf->left(nl).trimmed();
+            buf->clear();
+            if (raw.isEmpty()) {
+                client->disconnectFromServer();
+                return;
+            }
             const QJsonDocument doc = QJsonDocument::fromJson(raw);
             QJsonObject reply{{QStringLiteral("ok"), true}};
             if (doc.isObject()) {
@@ -162,6 +191,8 @@ void SingleInstance::onNewConnection() {
                 } else if (m_customHandler) {
                     reply = m_customHandler(o);
                 }
+            } else {
+                reply[QStringLiteral("ok")] = false;
             }
             client->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + "\n");
             client->flush();

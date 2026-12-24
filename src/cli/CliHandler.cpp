@@ -200,15 +200,22 @@ int CliHandler::run(int argc, char* argv[]) {
             if (raw == QLatin1String("true")) v = true;
             else if (raw == QLatin1String("false")) v = false;
             else {
-                bool okNum = false;
-                const int iv = raw.toInt(&okNum);
-                if (okNum) v = iv;
+                bool okInt = false;
+                const int iv = raw.toInt(&okInt);
+                if (okInt) {
+                    v = iv;
+                } else {
+                    bool okDbl = false;
+                    const double dv = raw.toDouble(&okDbl);
+                    if (okDbl) v = dv;
+                }
             }
             QString serr;
             if (!cfg.updateSettingFromJson(key, v, &serr)) {
                 std::cerr << "zendrop settings error: " << serr.toStdString() << "\n";
                 return 2;
             }
+            SingleInstance::sendCommand(QJsonObject{{QStringLiteral("action"), QStringLiteral("reload_settings")}}, nullptr, 150);
             std::cout << "Updated " << key.toStdString() << "\n";
             return 0;
         }
@@ -283,18 +290,33 @@ int CliHandler::run(int argc, char* argv[]) {
                   << "Pair URI: " << engine.buildLocalPairQrUri(addr).toStdString() << "\n"
                   << "Waiting for authenticated connection requests (Ctrl+C to stop)...\n" << std::flush;
 
+        const bool autoAcceptTrusted = args.contains(QStringLiteral("--auto-accept-trusted"));
+
         QObject::connect(&engine, &TransferEngine::incomingConnectionRequest, &app, [&](const PeerSessionInfo& s) {
+            if (autoAcceptTrusted && s.trusted) {
+                std::cout << "\nAuto-accepted pinned trusted peer " << s.peerDisplayName.toStdString()
+                          << " (SAS: " << s.sasCode.toStdString() << ")\n" << std::flush;
+                engine.acceptConnection(s.sessionId, true, true);
+                return;
+            }
             std::cout << "\nIncoming connection from " << s.peerDisplayName.toStdString()
                       << " (" << (s.trusted ? "TRUSTED" : "UNVERIFIED") << ") SAS: " << s.sasCode.toStdString()
                       << "\nAccept? [y/N]: " << std::flush;
             std::string ans;
             if (std::getline(std::cin, ans) && (!ans.empty() && (ans[0] == 'y' || ans[0] == 'Y'))) {
-                engine.acceptConnection(s.sessionId, false);
+                engine.acceptConnection(s.sessionId, false, true);
             } else {
                 engine.declineConnection(s.sessionId);
             }
         });
         QObject::connect(&engine, &TransferEngine::incomingTransferOffer, &app, [&](const TransferState& ts) {
+            if (autoAcceptTrusted) {
+                TrustedPeer tp;
+                if (cfg.findTrustedById(ts.peerDeviceId, &tp)) {
+                    engine.acceptTransfer(ts.transferId);
+                    return;
+                }
+            }
             std::cout << "Incoming transfer: " << ts.files.size() << " file(s), " << ts.totalBytes
                       << " bytes from " << ts.peerName.toStdString() << ". Accept? [y/N]: " << std::flush;
             std::string ans;

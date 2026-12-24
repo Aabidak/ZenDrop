@@ -396,8 +396,10 @@ void TransferEngine::onTlsHandshakeEstablished(SessionCtx* s) {
         failSession(s, QStringLiteral("Failed to derive TLS 1.3 SAS exporter material"));
         return;
     }
-    const QByteArray exporter(reinterpret_cast<const char*>(exporterBuf), sizeof(exporterBuf));
+    QByteArray exporter(reinterpret_cast<const char*>(exporterBuf), sizeof(exporterBuf));
     s->info.sasCode = Identity::deriveSasCode(exporter, m_identity->fingerprint(), peerFp);
+    OPENSSL_cleanse(exporterBuf, sizeof(exporterBuf));
+    OPENSSL_cleanse(exporter.data(), static_cast<size_t>(exporter.size()));
 
     // Client initiates authenticated Hello
     if (s->info.initiator) {
@@ -641,10 +643,13 @@ void TransferEngine::acceptConnection(const QString& sessionId, bool trustPeer, 
 
     if (trustPeer || s->info.trusted) {
         TrustedPeer tp;
+        m_config->findTrustedById(s->info.peerDeviceId, &tp);
         tp.deviceId = s->info.peerDeviceId;
         tp.fingerprint = s->info.peerFingerprint;
         tp.displayName = s->info.peerDisplayName;
         tp.avatarId = s->info.peerAvatarId;
+        if (tp.addedAt <= 0)
+            tp.addedAt = QDateTime::currentSecsSinceEpoch();
         tp.lastSeen = QDateTime::currentSecsSinceEpoch();
         m_config->upsertTrustedPeer(tp);
         s->info.trusted = true;
@@ -874,7 +879,6 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
     }
 
     m_transfers.insert(tid, ts);
-    emit incomingTransferOffer(ts);
 
     // 1. Single-use pre-approval check: ONLY if receiver already explicitly clicked Accept on the incoming
     //    connection request card showing this exact file count, exact total byte count, and exact file names
@@ -900,7 +904,11 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
     if (!cfg.requireTransferConfirm && s->info.trusted &&
         m_config->findTrustedById(s->info.peerDeviceId, &tp) && tp.autoAcceptTransfers) {
         acceptTransfer(tid);
+        return;
     }
+
+    // 3. Secondary explicit transfer consent required -> emit offered state to UI/CLI
+    emit incomingTransferOffer(ts);
 }
 
 void TransferEngine::acceptTransfer(const QString& transferId, const QString& conflictPolicyOverride) {
@@ -1458,6 +1466,29 @@ void TransferEngine::finalizeTransferHistory(const TransferState& ts) {
     h.createdAt = ts.createdAt;
     h.finishedAt = QDateTime::currentSecsSinceEpoch();
     m_config->recordHistory(h);
+    // Prune older terminal entries asynchronously after caller finishes emitting transfer signals,
+    // bounding in-memory m_transfers growth across multi-hour sessions while SQLite retains full history.
+    QTimer::singleShot(0, this, &TransferEngine::pruneTerminalTransfers);
+}
+
+void TransferEngine::pruneTerminalTransfers() {
+    static constexpr int kMaxRetainedTerminalTransfers = 16;
+    QList<QPair<qint64, QString>> terminal;
+    for (auto it = m_transfers.constBegin(); it != m_transfers.constEnd(); ++it) {
+        if (it->status != QLatin1String("active") && it->status != QLatin1String("offered")) {
+            terminal.append(qMakePair(it->createdAt, it.key()));
+        }
+    }
+    if (terminal.size() <= kMaxRetainedTerminalTransfers)
+        return;
+    std::sort(terminal.begin(), terminal.end(), [](const auto& a, const auto& b) {
+        if (a.first != b.first) return a.first < b.first;
+        return a.second < b.second;
+    });
+    const int toDrop = terminal.size() - kMaxRetainedTerminalTransfers;
+    for (int i = 0; i < toDrop; ++i) {
+        m_transfers.remove(terminal[i].second);
+    }
 }
 
 void TransferEngine::failSession(SessionCtx* s, const QString& reason) {

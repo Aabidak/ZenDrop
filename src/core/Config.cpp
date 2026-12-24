@@ -90,6 +90,7 @@ bool ConfigStore::loadSettings() {
         ? preset
         : QStringLiteral("signature");
     m_settings.animationIntensity = qBound(0.25, o.value(QStringLiteral("animationIntensity")).toDouble(0.85), 1.0);
+    m_settings.frostedBlurStrength = qBound(0.0, o.value(QStringLiteral("frostedBlurStrength")).toDouble(1.0), 1.5);
     m_settings.reducedMotion = o.value(QStringLiteral("reducedMotion")).toBool(false);
     m_settings.multiMonitorAnimation = o.value(QStringLiteral("multiMonitorAnimation")).toBool(false);
     m_settings.accentColor = o.value(QStringLiteral("accentColor")).toString(m_settings.accentColor);
@@ -133,6 +134,7 @@ QJsonObject ConfigStore::settingsToJson() const {
     o[QStringLiteral("animationsEnabled")] = m_settings.animationsEnabled;
     o[QStringLiteral("animationPreset")] = m_settings.animationPreset;
     o[QStringLiteral("animationIntensity")] = m_settings.animationIntensity;
+    o[QStringLiteral("frostedBlurStrength")] = m_settings.frostedBlurStrength;
     o[QStringLiteral("reducedMotion")] = m_settings.reducedMotion;
     o[QStringLiteral("multiMonitorAnimation")] = m_settings.multiMonitorAnimation;
     o[QStringLiteral("accentColor")] = m_settings.accentColor;
@@ -164,6 +166,7 @@ bool ConfigStore::saveSettings(const AppSettings& s, QString* errorOut) {
     if (m_settings.deviceName.isEmpty())
         m_settings.deviceName = QStringLiteral("Linux Device");
     m_settings.animationIntensity = qBound(0.25, m_settings.animationIntensity, 1.0);
+    m_settings.frostedBlurStrength = qBound(0.0, m_settings.frostedBlurStrength, 1.5);
     const QString normPreset = m_settings.animationPreset.trimmed().toLower();
     m_settings.animationPreset = (normPreset == QLatin1String("elegant") || normPreset == QLatin1String("cinematic"))
         ? normPreset
@@ -217,6 +220,7 @@ bool ConfigStore::updateSettingFromJson(const QString& key, const QJsonValue& va
     else if (key == QLatin1String("animationsEnabled")) next.animationsEnabled = val.toBool();
     else if (key == QLatin1String("animationPreset")) next.animationPreset = val.toString();
     else if (key == QLatin1String("animationIntensity")) next.animationIntensity = val.toDouble(0.85);
+    else if (key == QLatin1String("frostedBlurStrength")) next.frostedBlurStrength = val.toDouble(1.0);
     else if (key == QLatin1String("reducedMotion")) next.reducedMotion = val.toBool();
     else if (key == QLatin1String("multiMonitorAnimation")) next.multiMonitorAnimation = val.toBool();
     else if (key == QLatin1String("accentColor")) next.accentColor = val.toString();
@@ -251,7 +255,7 @@ bool ConfigStore::openDatabase(QString* errorOut) {
         return false;
     }
     ::chmod(QFile::encodeName(dbPath()).constData(), 0600);
-    sqlite3_exec(m_db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=0;", nullptr, nullptr, nullptr);
     return migrateDatabase(errorOut);
 }
 

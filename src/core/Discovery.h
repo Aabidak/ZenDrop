@@ -39,6 +39,7 @@ public:
     void setDiscoverable(bool enabled);
     void startBrowsing();
     void stopBrowsing();
+    bool isBrowsing() const { return m_browsing; }
     void stopAll();
 
     void refreshNow();
@@ -81,6 +82,7 @@ private:
     QProcess* m_avahiPub = nullptr;
     QProcess* m_avahiBrowse = nullptr;
     QUdpSocket* m_udp = nullptr;
+    QUdpSocket* m_beaconSender = nullptr;
     QTimer m_beaconTimer;
     QTimer m_expiryTimer;
     QHash<QString, DiscoveredPeer> m_peers;

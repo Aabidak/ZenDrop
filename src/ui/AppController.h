@@ -8,12 +8,10 @@
 #include "../core/TransferEngine.h"
 #include "../core/WormholeEngine.h"
 #include "../overlay/CaelestiaThemeAdapter.h"
-#include "../overlay/OverlayController.h"
+#include "../overlay/IOverlayHost.h"
 
-#include <QAction>
 #include <QObject>
 #include <QPointer>
-#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
@@ -22,6 +20,8 @@
 #include <memory>
 
 namespace zendrop {
+
+class SniTrayIcon;
 
 class AppController : public QObject {
     Q_OBJECT
@@ -58,7 +58,7 @@ public:
                   DiscoveryService* discovery,
                   TransferEngine* engine,
                   CaelestiaThemeAdapter* caelestia,
-                  OverlayController* overlay,
+                  IOverlayHost* overlay,
                   const RuntimeEnvironment& env,
                   QObject* parent = nullptr);
 
@@ -89,9 +89,17 @@ public:
     bool remoteBackendLoaded() const { return m_wormhole != nullptr; }
     QObject* caelestiaTheme() const { return m_caelestia; }
 
+    using LegacyTraySetupFn = std::function<bool()>;
+    using LegacyTraySyncFn = std::function<void(bool, bool, bool, const QString&)>;
+
     void setUiLoaderCallback(std::function<QWindow*()> loader);
+    void setUiUnloaderCallback(std::function<void()> unloader);
+    void setLegacyTrayCallbacks(LegacyTraySetupFn setupFn, LegacyTraySyncFn syncFn);
     void attachMainWindow(QWindow* mainWindow);
+    void onMainWindowClosedToBackground();
+    bool isMainWindowOpen() const { return m_mainWindow != nullptr && m_mainWindow->isVisible(); }
     void setupTray(QWindow* mainWindow = nullptr);
+    void quitApplication();
     void applyRuntimeNetworkPolicy();
     void preloadSharedPaths(const QStringList& paths);
     QJsonObject liveStatusJson() const;
@@ -135,6 +143,7 @@ public:
     Q_INVOKABLE bool uninstallThunarIntegration();
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
     Q_INVOKABLE void showMainWindow();
+    Q_INVOKABLE bool requestCloseMainWindowToBackground();
     Q_INVOKABLE void copyToClipboard(const QString& text);
 
     // Lazy-loaded Magic Wormhole Remote Sharing workflows
@@ -174,10 +183,11 @@ private:
     DiscoveryService* m_discovery = nullptr;
     TransferEngine* m_engine = nullptr;
     CaelestiaThemeAdapter* m_caelestia = nullptr;
-    OverlayController* m_overlay = nullptr;
+    IOverlayHost* m_overlay = nullptr;
     RuntimeEnvironment m_env;
 
     std::function<QWindow*()> m_uiLoader;
+    std::function<void()> m_uiUnloader;
     QPointer<QWindow> m_mainWindow;
 
     QString m_activeSessionId;
@@ -203,10 +213,10 @@ private:
 
     QString m_bannerMessage;
     bool m_bannerIsError = false;
-    QSystemTrayIcon* m_tray = nullptr;
-    QAction* m_trayEnabledAct = nullptr;
-    QAction* m_trayVisibleAct = nullptr;
-    QAction* m_trayStatusAct = nullptr;
+    SniTrayIcon* m_sniTray = nullptr;
+    bool m_legacyTrayActive = false;
+    LegacyTraySetupFn m_legacyTraySetup;
+    LegacyTraySyncFn m_legacyTraySync;
 };
 
 } // namespace zendrop

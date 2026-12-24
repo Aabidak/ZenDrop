@@ -23,6 +23,7 @@ struct AppSettings {
     bool animationsEnabled = true;
     QString animationPreset = QStringLiteral("signature"); // elegant (1.60s) | signature (2.05s) | cinematic (2.40s)
     double animationIntensity = 0.85;
+    double frostedBlurStrength = 1.00; // 0.00 (clear) .. 1.50 (deep frosted glass), default 1.00
     bool reducedMotion = false;
     bool multiMonitorAnimation = false;
     QString accentColor = QStringLiteral("#38bdf8");
@@ -94,6 +95,7 @@ public:
     QString dbPath() const { return m_dataDir + QStringLiteral("/zendrop.sqlite"); }
 
     AppSettings settings() const { return m_settings; }
+    void reload() { loadSettings(); }
     bool saveSettings(const AppSettings& s, QString* errorOut = nullptr);
     QJsonObject settingsToJson() const;
     bool updateSettingFromJson(const QString& key, const QJsonValue& val, QString* errorOut = nullptr);

@@ -26,12 +26,13 @@ Item {
     }
 
     ScrollView {
+        id: scrollRoot
         anchors.fill: parent
         contentWidth: availableWidth
         clip: true
 
         ColumnLayout {
-            width: parent.width
+            width: scrollRoot.availableWidth
             spacing: 16
 
             Item { height: 8 }
@@ -204,8 +205,8 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 8
-                        Text { text: "Appearance"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
+                        spacing: 6
+                        Text { text: "Appearance"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 128 }
                         Repeater {
                             model: root.themeModes
                             delegate: Button {
@@ -213,6 +214,10 @@ Item {
                                 readonly property bool active: (cfg.themeMode || "system") === modelData.id
                                 text: modelData.label
                                 implicitHeight: 30
+                                leftPadding: 8
+                                rightPadding: 8
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 onClicked: App.setSetting("themeMode", modelData.id)
                                 background: Rectangle {
                                     radius: theme.radiusSm
@@ -220,7 +225,7 @@ Item {
                                     border.width: 1
                                     border.color: active ? theme.accent : theme.border
                                 }
-                                contentItem: Text { text: parent.text; font.pixelSize: 11; font.weight: active ? Font.DemiBold : Font.Normal; color: active ? theme.accent : theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                contentItem: Text { text: parent.text; elide: Text.ElideRight; font.pixelSize: 11; font.weight: active ? Font.DemiBold : Font.Normal; color: active ? theme.accent : theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                             }
                         }
                     }
@@ -260,8 +265,8 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 8
-                        Text { text: "Timing preset"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
+                        spacing: 6
+                        Text { text: "Timing preset"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 128 }
                         Repeater {
                             model: [
                                 { id: "elegant", label: "Elegant (1.60s)" },
@@ -273,6 +278,10 @@ Item {
                                 readonly property bool active: (cfg.animationPreset || "signature") === modelData.id
                                 text: modelData.label
                                 implicitHeight: 30
+                                leftPadding: 8
+                                rightPadding: 8
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 onClicked: App.setSetting("animationPreset", modelData.id)
                                 background: Rectangle {
                                     radius: theme.radiusSm
@@ -282,6 +291,7 @@ Item {
                                 }
                                 contentItem: Text {
                                     text: parent.text
+                                    elide: Text.ElideRight
                                     font.pixelSize: 11
                                     font.weight: active ? Font.DemiBold : Font.Normal
                                     color: active ? theme.accent : theme.textPrimary
@@ -298,13 +308,32 @@ Item {
                         Text { text: "Refraction intensity"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
                         Slider {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 80
                             from: 0.30
                             to: 1.00
                             stepSize: 0.05
                             value: cfg.animationIntensity !== undefined ? cfg.animationIntensity : 0.85
                             onMoved: App.setSetting("animationIntensity", Math.round(value * 100) / 100)
                         }
-                        Text { text: Math.round((cfg.animationIntensity || 0.85) * 100) + "%"; font.family: "monospace"; font.pixelSize: 11; color: theme.textSecondary }
+                        Text { text: Math.round((cfg.animationIntensity || 0.85) * 100) + "%"; font.family: "monospace"; font.pixelSize: 11; color: theme.textSecondary; Layout.preferredWidth: 38; horizontalAlignment: Text.AlignRight }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        opacity: Boolean(cfg.animationsEnabled) && !Boolean(cfg.reducedMotion) ? 1.0 : 0.5
+                        Text { text: "Frosted blur intensity"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
+                        Slider {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 80
+                            enabled: Boolean(cfg.animationsEnabled) && !Boolean(cfg.reducedMotion)
+                            from: 0.00
+                            to: 1.50
+                            stepSize: 0.05
+                            value: cfg.frostedBlurStrength !== undefined ? cfg.frostedBlurStrength : 1.00
+                            onMoved: App.setSetting("frostedBlurStrength", Math.round(value * 100) / 100)
+                        }
+                        Text { text: Math.round(((cfg.frostedBlurStrength !== undefined ? cfg.frostedBlurStrength : 1.00)) * 100) + "%"; font.family: "monospace"; font.pixelSize: 11; color: theme.textSecondary; Layout.preferredWidth: 38; horizontalAlignment: Text.AlignRight }
                     }
 
                     RowLayout {
@@ -332,23 +361,29 @@ Item {
                         Button {
                             text: "Incoming Request"
                             implicitHeight: 30
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             onClicked: App.previewFluidWave(0)
                             background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
-                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
                         }
                         Button {
                             text: "Connected"
                             implicitHeight: 30
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             onClicked: App.previewFluidWave(1)
                             background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
-                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
                         }
                         Button {
                             text: "Pending Approval"
                             implicitHeight: 30
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             onClicked: App.previewFluidWave(3)
                             background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
-                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
                         }
                     }
                 }

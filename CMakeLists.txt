@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.22)
-project(ZenDrop VERSION 1.0.0 LANGUAGES C CXX)
+project(ZenDrop VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+include(GNUInstallDirs)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS
     Core
@@ -66,14 +69,14 @@ add_custom_command(
 )
 add_custom_target(zendrop_shaders ALL DEPENDS "${FLUID_SHADER_QSB}" "${BLUR_SHADER_QSB}" "${SCREENCOPY_HDR}")
 
-# Generate Qt Resource (.qrc) bundling QML, brand icons, and precompiled QSB shaders
+# Generate Qt Resource (.qrc) bundling QML, brand icons, and precompiled QSB shaders (packaged inside lazy UI module)
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/zendrop.qrc.in"
     "${CMAKE_CURRENT_BINARY_DIR}/zendrop.qrc"
     @ONLY
 )
 
-# Shared core static library (used identically by GUI, CLI, and automated tests)
+# Shared core static library (used identically by lightweight background receiver, GUI, CLI, and automated tests)
 add_library(zendrop_core STATIC
     src/core/Identity.cpp
     src/core/Config.cpp
@@ -104,34 +107,59 @@ target_link_libraries(zendrop_core PUBLIC
 )
 target_compile_options(zendrop_core PRIVATE -Wall -Wextra -Wpedantic)
 
-# Unified ZenDrop standalone application & CLI binary
+# Lightweight ZenDrop background receiver, single-instance controller & CLI binary
+# (Deliberately excludes Qt6::Qml, Qt6::Quick, Qt6::QuickControls2, Qt6::Widgets, Qt6::Svg!)
 add_executable(zendrop
     src/main.cpp
+    src/overlay/IOverlayHost.h
+    src/overlay/CaelestiaThemeAdapter.cpp
+    src/overlay/WorkerOverlayHost.cpp
+    src/ui/AppController.cpp
+    src/ui/SniTrayIcon.cpp
+    src/cli/CliHandler.cpp
+)
+set_target_properties(zendrop PROPERTIES ENABLE_EXPORTS ON)
+target_compile_definitions(zendrop PRIVATE
+    ZENDROP_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}"
+)
+target_link_libraries(zendrop PRIVATE
+    zendrop_core
+    ${CMAKE_DL_LIBS}
+)
+target_compile_options(zendrop PRIVATE -Wall -Wextra)
+
+# Event-driven lazy-loaded Qt Quick / QML / GPU shader UI plugin (`libzendrop_ui.so`)
+add_library(zendrop_ui MODULE
+    src/ui/UiPlugin.cpp
     src/overlay/OverlayController.cpp
     src/overlay/ScreenSnapshot.cpp
     src/overlay/WaylandOverlayAdapter.cpp
     src/overlay/X11OverlayAdapter.cpp
-    src/overlay/CaelestiaThemeAdapter.cpp
-    src/ui/AppController.cpp
-    src/cli/CliHandler.cpp
     "${SCREENCOPY_SRC}"
     "${CMAKE_CURRENT_BINARY_DIR}/zendrop.qrc"
 )
-add_dependencies(zendrop zendrop_shaders)
-target_include_directories(zendrop PRIVATE
+add_dependencies(zendrop_ui zendrop_shaders)
+set_target_properties(zendrop_ui PROPERTIES
+    PREFIX "lib"
+    OUTPUT_NAME "zendrop_ui"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+)
+target_include_directories(zendrop_ui PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_BINARY_DIR}"
 )
-target_link_libraries(zendrop PRIVATE
-    zendrop_core
+target_link_libraries(zendrop_ui PRIVATE
+    Qt6::Core
+    Qt6::Gui
     Qt6::Widgets
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Svg
+    PkgConfig::X11
     PkgConfig::WAYLAND_CLIENT
-    ${CMAKE_DL_LIBS}
 )
-target_compile_options(zendrop PRIVATE -Wall -Wextra)
+target_compile_options(zendrop_ui PRIVATE -Wall -Wextra)
 
 # Automated unit, crypto, protocol, SafeFs, fuzz, and TLS 1.3 integration tests
 enable_testing()
@@ -143,8 +171,8 @@ target_compile_options(zendrop_tests PRIVATE -Wall -Wextra)
 add_test(NAME zendrop_core_suite COMMAND zendrop_tests)
 
 # Standard FHS install rules for native .deb & AppStream packaging
-include(GNUInstallDirs)
 install(TARGETS zendrop RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(TARGETS zendrop_ui LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/zendrop")
 install(FILES assets/desktop/io.github.zendrop.ZenDrop.desktop
         DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 install(FILES assets/metainfo/io.github.zendrop.ZenDrop.metainfo.xml

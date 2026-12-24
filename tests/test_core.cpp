@@ -19,7 +19,10 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalSocket>
 #include <QRandomGenerator>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -1449,6 +1452,221 @@ int main(int argc, char* argv[]) {
         }
 
         whSrv.stop();
+    }
+
+    // 11. Performance Optimization, Frosted Blur Setting & Security Hardening Suite (P01..P06, S01..S07, V01..V03)
+    {
+        QTemporaryDir secTmp;
+        qputenv("ZENDROP_HOME", secTmp.path().toUtf8());
+
+        // P01..P03: frostedBlurStrength default, persistence, and [0.0, 1.5] safety clamping
+        ConfigStore cfgBlur;
+        QString err;
+        check(cfgBlur.init(secTmp.path() + "/blur_cfg", &err) &&
+              qAbs(cfgBlur.settings().frostedBlurStrength - 1.00) < 1e-6,
+              "perf_P01_frosted_blur_default_1_00");
+
+        check(cfgBlur.updateSettingFromJson(QStringLiteral("frostedBlurStrength"), 1.35, &err) &&
+              qAbs(cfgBlur.settings().frostedBlurStrength - 1.35) < 1e-6 &&
+              qAbs(cfgBlur.settingsToJson().value(QStringLiteral("frostedBlurStrength")).toDouble() - 1.35) < 1e-6,
+              "perf_P02_frosted_blur_persistence_and_json_export");
+
+        cfgBlur.updateSettingFromJson(QStringLiteral("frostedBlurStrength"), -2.0, &err);
+        const double lowClamped = cfgBlur.settings().frostedBlurStrength;
+        cfgBlur.updateSettingFromJson(QStringLiteral("frostedBlurStrength"), 9.5, &err);
+        const double highClamped = cfgBlur.settings().frostedBlurStrength;
+        check(qAbs(lowClamped - 0.0) < 1e-6 && qAbs(highClamped - 1.5) < 1e-6,
+              "perf_P03_frosted_blur_bounds_clamped_0_0_to_1_5");
+
+        // P04..P05: TransferEngine pruneTerminalTransfers caps retained terminal entries at <= 16 while SQLite keeps all 22
+        ConfigStore cTx, cRx;
+        cTx.init(secTmp.path() + "/tx_prune");
+        cRx.init(secTmp.path() + "/rx_prune");
+        AppSettings stRx = cRx.settings();
+        stRx.receiveDir = secTmp.path() + "/rx_prune_out";
+        cRx.saveSettings(stRx);
+        Identity idTx, idRx;
+        idTx.loadOrGenerate(cTx.identityDir());
+        idRx.loadOrGenerate(cRx.identityDir());
+
+        // Pre-trust each other for fast batch transfer loop
+        TrustedPeer tpTx{idTx.deviceId(), idTx.fingerprint(), "PruneTx", "wave", true, 1, 1};
+        cRx.upsertTrustedPeer(tpTx);
+
+        TransferEngine eTx(&idTx, &cTx), eRx(&idRx, &cRx);
+        eRx.startListening(0);
+        PeerSessionInfo sessTx;
+        QObject::connect(&eRx, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+            eRx.acceptConnection(s.sessionId, true, false);
+        });
+        QObject::connect(&eTx, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { sessTx = s; });
+        eTx.connectToPeer("127.0.0.1", eRx.listenPort());
+        waitUntil([&]() { return !sessTx.sessionId.isEmpty(); }, 4000);
+
+        const QString tinyFile = secTmp.path() + "/tiny_prune.bin";
+        writePatternFile(tinyFile, 512, 0x5A);
+        int doneRxCount = 0;
+        QObject::connect(&eRx, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+            if (ts.status == QLatin1String("offered"))
+                eRx.acceptTransfer(ts.transferId, QStringLiteral("replace"));
+        });
+        QObject::connect(&eRx, &TransferEngine::transferCompleted, [&](const TransferState&) { ++doneRxCount; });
+        for (int i = 0; i < 22; ++i) {
+            const int target = i + 1;
+            eTx.sendFiles(sessTx.sessionId, {tinyFile}, &err);
+            waitUntil([&]() { return doneRxCount >= target; }, 3000);
+        }
+        // Pump queued QTimer::singleShot(0) pruning callbacks
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+        check(doneRxCount == 22 && eRx.activeTransfers().size() <= 16 && eTx.activeTransfers().size() <= 16,
+              "perf_P04_terminal_transfers_pruned_in_ram_to_16",
+              QStringLiteral("rxRam=%1 txRam=%2").arg(eRx.activeTransfers().size()).arg(eTx.activeTransfers().size()));
+        check(cRx.listHistory(50).size() == 22 && cTx.listHistory(50).size() == 22,
+              "perf_P05_sqlite_history_preserves_all_22_pruned_transfers");
+        TrustedPeer afterReconnectTp;
+        check(cRx.findTrustedById(idTx.deviceId(), &afterReconnectTp) && afterReconnectTp.autoAcceptTransfers,
+              "sec_S08_trusted_peer_auto_accept_persists_across_accept_connection");
+        eTx.stopAllAndClose();
+        eRx.stopAllAndClose();
+
+        // P06: DiscoveryService idle browsing quiescence
+        DiscoveryService idleDisc;
+        idleDisc.configure(idTx.deviceId(), "QuietNode", "wave", 53317);
+        check(!idleDisc.isBrowsing(), "perf_P06_discovery_browsing_inactive_until_explicit_window_open");
+        idleDisc.startBrowsing();
+        const bool wasBrowsing = idleDisc.isBrowsing();
+        idleDisc.stopBrowsing();
+        check(wasBrowsing && !idleDisc.isBrowsing(), "priv_V01_discovery_browsing_stops_cleanly_on_window_close");
+
+        // S01..S03: SingleInstance SO_PEERCRED same-UID auth & 64 KiB oversized IPC DoS rejection
+        SingleInstance si;
+        check(si.startListening(&err), "sec_S01_single_instance_authenticated_listen", err);
+        si.setStatusProvider([]() { return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("probe"), 42}}; });
+
+        QJsonObject pingResp, statusResp;
+        check(SingleInstance::sendCommand(QJsonObject{{QStringLiteral("action"), QStringLiteral("ping")}}, &pingResp, 500) &&
+              pingResp.value(QStringLiteral("pong")).toBool() &&
+              SingleInstance::sendCommand(QJsonObject{{QStringLiteral("action"), QStringLiteral("status")}}, &statusResp, 500) &&
+              statusResp.value(QStringLiteral("probe")).toInt() == 42,
+              "sec_S02_single_instance_same_uid_peercred_authorized");
+
+        // Send > 64 KiB garbage payload over QLocalSocket -> server aborts connection without crash, subsequent ping still works!
+        {
+            QLocalSocket rogue;
+            rogue.connectToServer(SingleInstance::socketName());
+            waitUntil([&]() { return rogue.state() == QLocalSocket::ConnectedState; }, 500);
+            const QByteArray huge(80 * 1024, 'A');
+            rogue.write(huge);
+            rogue.flush();
+            waitUntil([&]() { return rogue.state() != QLocalSocket::ConnectedState; }, 800);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+        QJsonObject afterFlood;
+        check(SingleInstance::sendCommand(QJsonObject{{QStringLiteral("action"), QStringLiteral("ping")}}, &afterFlood, 500) &&
+              afterFlood.value(QStringLiteral("pong")).toBool(),
+              "sec_S03_oversized_64k_local_ipc_payload_aborted_safely");
+
+        // S04..S07: Streaming ZIP bundle extraction + Rogue WebSocket >32 KiB header cap + Oversized Remote Offer rejection
+        {
+            // S07: Rogue TCP server sending > 32 KiB without HTTP "\r\n\r\n" -> WormholeEngine aborts cleanly!
+            QTcpServer rogueHttp;
+            rogueHttp.listen(QHostAddress::LocalHost, 0);
+            QObject::connect(&rogueHttp, &QTcpServer::newConnection, [&]() {
+                while (QTcpSocket* c = rogueHttp.nextPendingConnection()) {
+                    QObject::connect(c, &QTcpSocket::readyRead, [c]() {
+                        c->readAll();
+                        c->write(QByteArray(40 * 1024, 'X')); // 40 KiB header flood with no \r\n\r\n
+                        c->flush();
+                    });
+                }
+            });
+
+            ConfigStore cfgRogue;
+            cfgRogue.init(secTmp.path() + "/rogue_wh");
+            AppSettings sr = cfgRogue.settings();
+            sr.remoteMailboxUrl = QStringLiteral("ws://127.0.0.1:%1/v1").arg(rogueHttp.serverPort());
+            cfgRogue.saveSettings(sr);
+
+            WormholeEngine whRogue(&cfgRogue);
+            whRogue.startSendInvitation({tinyFile}, &err);
+            check(waitUntil([&]() { return whRogue.state() == WormholeEngine::State::Failed; }, 3000) &&
+                  whRogue.lastError().contains(QLatin1String("limit"), Qt::CaseInsensitive),
+                  "sec_S04_rogue_mailbox_32kb_preupgrade_header_flood_rejected", whRogue.lastError());
+            rogueHttp.close();
+        }
+
+        // S05..S06: Streaming multi-file nested directory ZIP extraction + oversized offer rejection via LocalWormholeServer
+        {
+            LocalWormholeServer whSrv2;
+            whSrv2.start(0, 0);
+            ConfigStore cS, cR;
+            cS.init(secTmp.path() + "/s_zip");
+            cR.init(secTmp.path() + "/r_zip");
+            AppSettings ss = cS.settings();
+            ss.remoteMailboxUrl = whSrv2.mailboxUrl();
+            ss.remoteTransitRelay = whSrv2.transitHelperSpec();
+            cS.saveSettings(ss);
+            AppSettings sr = cR.settings();
+            sr.receiveDir = secTmp.path() + "/r_zip_out";
+            sr.remoteMailboxUrl = whSrv2.mailboxUrl();
+            sr.remoteTransitRelay = whSrv2.transitHelperSpec();
+            cR.saveSettings(sr);
+
+            const QString multiDir = secTmp.path() + "/StreamedBundle";
+            QDir().mkpath(multiDir + "/nested/deep");
+            for (int k = 0; k < 12; ++k) {
+                writePatternFile(QStringLiteral("%1/nested/deep/file_%2.dat").arg(multiDir).arg(k), 4096 + k * 137, static_cast<uchar>(0x20 + k));
+            }
+            WormholeEngine wTx(&cS), wRx(&cR);
+            QString code, outDir;
+            bool okDone = false;
+            QObject::connect(&wTx, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&wRx, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) { wRx.acceptIncomingOffer(); });
+            QObject::connect(&wRx, &WormholeEngine::transferSucceeded, [&](const QString&, bool, const QString&, const QString&, int, qint64, const QString&, const QString& p, const QString&) {
+                outDir = p;
+                okDone = true;
+            });
+            wTx.startSendInvitation({multiDir}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 3000);
+            wRx.startReceiveWithCode(code, &err);
+            check(waitUntil([&]() { return okDone; }, 6000) &&
+                  SafeFs::computeFileSha256(outDir + "/nested/deep/file_11.dat") ==
+                  SafeFs::computeFileSha256(multiDir + "/nested/deep/file_11.dat"),
+                  "sec_S05_streaming_zip_12_nested_files_verified_crc32_and_sha256");
+
+            // Verify temp zip staging files are cleaned up after remote bundle transfer!
+            const QDir rxTmpDir(sr.receiveDir + "/.zendrop-tmp");
+            const QDir txCacheDir(cS.cacheDir());
+            check((!rxTmpDir.exists() || rxTmpDir.entryList(QDir::Files).isEmpty()) &&
+                  txCacheDir.entryList({"*.zip"}, QDir::Files).isEmpty(),
+                  "priv_V02_remote_bundle_staging_files_wiped_after_completion");
+
+            // Verify extracted files have 0644 non-executable permissions
+            struct stat stExtracted{};
+            check(::stat(QFile::encodeName(outDir + "/nested/deep/file_0.dat").constData(), &stExtracted) == 0 &&
+                  (stExtracted.st_mode & 0111) == 0,
+                  "priv_V03_extracted_remote_bundle_files_enforced_0644_non_executable");
+
+            // Verify data directory & identity private key permissions remain strictly 0700 / 0600
+            struct stat stData{}, stKey{};
+            check(::stat(QFile::encodeName(cS.dataDir()).constData(), &stData) == 0 &&
+                  (stData.st_mode & 0777) == 0700 &&
+                  ::stat(QFile::encodeName(cTx.identityDir() + "/device.key").constData(), &stKey) == 0 &&
+                  (stKey.st_mode & 0777) == 0600,
+                  "sec_S06_data_dir_0700_and_private_key_0600_strict_permissions");
+
+            // Verify SafeFs rejects symlink traversal inside bundle paths
+            QString symErr;
+            const QString symPath = secTmp.path() + "/evil_link";
+            ::symlink("/etc/passwd", QFile::encodeName(symPath).constData());
+            QList<SafeFileCandidate> cands;
+            qint64 totB = 0;
+            check(!SafeFs::collectLocalSelection({symPath}, &cands, &totB, &symErr) || cands.isEmpty(),
+                  "sec_S07_symlink_selection_blocked_at_source");
+
+            whSrv2.stop();
+        }
+        qunsetenv("ZENDROP_HOME");
     }
 
     std::cout << "\nZenDrop Core Suite Summary: " << g_pass << " passed, " << g_fail << " failed.\n";

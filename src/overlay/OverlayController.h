@@ -3,6 +3,7 @@
 #include "../core/Config.h"
 #include "../core/Environment.h"
 #include "CaelestiaThemeAdapter.h"
+#include "IOverlayHost.h"
 #include "ScreenSnapshot.h"
 
 #include <QColor>
@@ -17,31 +18,7 @@
 
 namespace zendrop {
 
-struct OverlayMetrics {
-    int frameCount = 0;
-    int droppedFrames = 0;
-    double droppedFramePct = 0.0;
-    double displayRefreshHz = 0.0;
-    double avgFps = 0.0;
-    double medianFrameMs = 0.0;
-    double p95FrameMs = 0.0;
-    double p99FrameMs = 0.0;
-    double maxFrameMs = 0.0;
-    double captureMs = 0.0;
-    double firstFrameLatencyMs = 0.0;
-    double cpuSyncMedianMs = 0.0;
-    double gpuRenderMedianMs = 0.0;
-    double waveDurationMs = 0.0;
-    double durationMs = 0.0;
-    QString presetUsed;
-    QString adapterUsed;
-    QString blurMode; // wayland-zwlr-screencopy-v1-refraction | x11-root-grab-refraction | meniscus-fallback | reduced-motion | none
-    int coalescedEvents = 0;
-    bool suppressed = false;
-    QString suppressReason;
-};
-
-class OverlayController : public QObject {
+class OverlayController : public IOverlayHost {
     Q_OBJECT
 public:
     OverlayController(QQmlEngine* engine,
@@ -52,7 +29,7 @@ public:
     ~OverlayController() override;
 
     void attachQmlEngine(QQmlEngine* engine);
-    bool hasQmlEngine() const { return m_engine != nullptr; }
+    bool hasQmlEngine() const override { return m_engine != nullptr; }
 
     bool showIncomingRequest(const QString& sessionId,
                              const QString& senderName,
@@ -65,7 +42,7 @@ public:
                              const QStringList& filePreviewNames,
                              const QString& description,
                              bool allowTrustPin = true,
-                             bool isRemote = false);
+                             bool isRemote = false) override;
     bool showSenderPendingApproval(const QString& sessionId,
                                    const QString& peerName,
                                    const QString& authStatusText,
@@ -74,22 +51,15 @@ public:
                                    const QString& totalSizeText,
                                    const QStringList& filePreviewNames,
                                    const QString& description,
-                                   bool withWave = true);
-    bool showConnectionConfirmed(const QString& peerName, const QString& channelSubtitle = {});
-    bool showTransferComplete(const QString& summary, bool withWave = true);
-    bool showStatusToast(const QString& stateKind, const QString& title, const QString& subtitle);
-    bool showPreviewWave(int mode, int freezeAtMs = -1);
-    void dismissActive(bool gracefulFade = true);
+                                   bool withWave = true) override;
+    bool showConnectionConfirmed(const QString& peerName, const QString& channelSubtitle = {}) override;
+    bool showTransferComplete(const QString& summary, bool withWave = true) override;
+    bool showStatusToast(const QString& stateKind, const QString& title, const QString& subtitle) override;
+    bool showPreviewWave(int mode, int freezeAtMs = -1) override;
+    void dismissActive(bool gracefulFade = true) override;
 
-    bool isActive() const { return !m_waveWindows.isEmpty() || m_cardWindow != nullptr; }
-    OverlayMetrics lastMetrics() const { return m_lastMetrics; }
-
-signals:
-    void requestAccepted(const QString& sessionId, bool trustPeer);
-    void requestDeclined(const QString& sessionId);
-    void pendingRequestCancelled(const QString& sessionId);
-    void overlayFinished(const OverlayMetrics& metrics);
-    void fallbackNoticeNeeded(const QString& title, const QString& body);
+    bool isActive() const override { return !m_waveWindows.isEmpty() || m_cardWindow != nullptr; }
+    OverlayMetrics lastMetrics() const override { return m_lastMetrics; }
 
 private slots:
     void onOverlayWaveCompleted();

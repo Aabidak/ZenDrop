@@ -6,24 +6,123 @@
 #include "core/SingleInstance.h"
 #include "core/TransferEngine.h"
 #include "overlay/CaelestiaThemeAdapter.h"
-#include "overlay/OverlayController.h"
+#include "overlay/WorkerOverlayHost.h"
 #include "ui/AppController.h"
+#include "ui/UiPlugin.h"
 
-#include <QApplication>
-#include <QIcon>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
-#include <QPixmapCache>
-#include <QQmlApplicationEngine>
-#include <QQmlContext>
-#include <QQuickStyle>
-#include <QQuickWindow>
 #include <QTimer>
+#include <dlfcn.h>
 #include <iostream>
 #include <malloc.h>
-#include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#ifndef ZENDROP_INSTALL_LIBDIR
+#define ZENDROP_INSTALL_LIBDIR "lib"
+#endif
 
 using namespace zendrop;
+
+namespace {
+
+// Hybrid AMD/Intel + NVIDIA optimization:
+// When an integrated Mesa GPU (AMD 0x1002 / Intel 0x8086) drives the connected display(s)
+// and no external NVIDIA-connected monitor or explicit offload env var is active, pin GLVND
+// to 50_mesa.json so libEGL does not map libnvidia-gpucomp.so / libnvidia-eglcore.so (~12 MiB PSS)
+// or probe /dev/nvidiactl on a sleeping discrete GPU.
+void configureHybridGpuMesaIfAppropriate() {
+    if (!qEnvironmentVariableIsEmpty("__EGL_VENDOR_LIBRARY_FILENAMES") ||
+        !qEnvironmentVariableIsEmpty("__NV_PRIME_RENDER_OFFLOAD") ||
+        !qEnvironmentVariableIsEmpty("__GLX_VENDOR_LIBRARY_NAME")) {
+        return;
+    }
+    const QString mesaJson = QStringLiteral("/usr/share/glvnd/egl_vendor.d/50_mesa.json");
+    if (!QFileInfo::exists(mesaJson))
+        return;
+
+    bool hasMesaConnected = false;
+    bool hasNvidiaConnected = false;
+    QDir drmDir(QStringLiteral("/sys/class/drm"));
+    const QStringList entries = drmDir.entryList(QStringList{QStringLiteral("card*-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString& entry : entries) {
+        QFile stFile(drmDir.filePath(entry + QStringLiteral("/status")));
+        if (!stFile.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray st = stFile.readAll().trimmed();
+        if (st != "connected")
+            continue;
+        const QString cardName = entry.section(QLatin1Char('-'), 0, 0);
+        QFile vf(drmDir.filePath(cardName + QStringLiteral("/device/vendor")));
+        if (!vf.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray vendor = vf.readAll().trimmed().toLower();
+        if (vendor == "0x1002" || vendor == "0x8086")
+            hasMesaConnected = true;
+        else if (vendor == "0x10de")
+            hasNvidiaConnected = true;
+    }
+
+    if (hasMesaConnected && !hasNvidiaConnected) {
+        qputenv("__EGL_VENDOR_LIBRARY_FILENAMES", mesaJson.toUtf8());
+    }
+}
+
+bool g_uiPluginLoaded = false;
+
+const ZendropUiApi* loadUiPlugin(QString* errorOut = nullptr) {
+    static const ZendropUiApi* cached = nullptr;
+    if (cached)
+        return cached;
+
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates{
+        appDir + QStringLiteral("/libzendrop_ui.so"),
+        QDir::cleanPath(appDir + QStringLiteral("/../") + QString::fromUtf8(ZENDROP_INSTALL_LIBDIR) + QStringLiteral("/zendrop/libzendrop_ui.so")),
+        QStringLiteral("/usr/lib/x86_64-linux-gnu/zendrop/libzendrop_ui.so"),
+        QStringLiteral("/usr/lib/zendrop/libzendrop_ui.so")
+    };
+
+    for (const QString& cand : candidates) {
+        const QFileInfo fi(cand);
+        if (!fi.exists() || !fi.isFile())
+            continue;
+        const QString canon = fi.canonicalFilePath();
+        if (canon.isEmpty())
+            continue;
+        struct stat st{};
+        if (::stat(QFile::encodeName(canon).constData(), &st) != 0)
+            continue;
+        // Defense-in-depth (CWE-426): reject world-writable plugin binaries or untrusted UIDs
+        if ((st.st_mode & 0002) != 0 || (st.st_uid != 0 && st.st_uid != ::getuid()))
+            continue;
+
+        void* handle = ::dlopen(QFile::encodeName(canon).constData(), RTLD_NOW | RTLD_LOCAL);
+        if (!handle) {
+            if (errorOut) *errorOut = QString::fromUtf8(::dlerror());
+            continue;
+        }
+        auto entry = reinterpret_cast<ZendropUiEntryFn>(::dlsym(handle, "zendrop_ui_entry"));
+        if (entry) {
+            cached = entry();
+            if (cached) {
+                g_uiPluginLoaded = true;
+                return cached;
+            }
+        }
+    }
+    if (errorOut && errorOut->isEmpty())
+        *errorOut = QStringLiteral("Unable to locate trusted libzendrop_ui.so");
+    return nullptr;
+}
+
+} // namespace
 
 int main(int argc, char* argv[]) {
     QStringList rawArgs;
@@ -35,7 +134,7 @@ int main(int argc, char* argv[]) {
         return CliHandler::run(argc, argv);
     }
 
-    // Collect any files/folders passed via Thunar (`zendrop send -- %F`), `.desktop` (`zendrop -- %F`), or CLI
+    bool isOverlayWorker = false;
     QStringList initialPaths;
     bool startInBackground = false;
     bool afterEndOfOptions = false;
@@ -44,6 +143,8 @@ int main(int argc, char* argv[]) {
     int initialTab = -1;
     QString initialRemoteSubmode;
     QString winGeometrySpec;
+    QString rawIpcCmd;
+
     for (int i = 1; i < rawArgs.size(); ++i) {
         const QString& a = rawArgs[i];
         if (afterEndOfOptions) {
@@ -53,6 +154,10 @@ int main(int argc, char* argv[]) {
         }
         if (a == QLatin1String("--")) {
             afterEndOfOptions = true;
+        } else if (a == QLatin1String("--overlay-worker")) {
+            isOverlayWorker = true;
+        } else if (a == QLatin1String("--ipc-cmd") && i + 1 < rawArgs.size()) {
+            rawIpcCmd = rawArgs[++i];
         } else if (a == QLatin1String("--background")) {
             startInBackground = true;
         } else if (a == QLatin1String("--preview-wave") && i + 1 < rawArgs.size()) {
@@ -72,8 +177,21 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // Direct authenticated local IPC query/command helper (uses QCoreApplication, zero GUI overhead)
+    if (!rawIpcCmd.isEmpty()) {
+        QCoreApplication ipcApp(argc, argv);
+        const QJsonDocument doc = QJsonDocument::fromJson(rawIpcCmd.toUtf8());
+        if (!doc.isObject())
+            return 2;
+        QJsonObject resp;
+        if (!SingleInstance::sendCommand(doc.object(), &resp, 1500))
+            return 1;
+        std::cout << QJsonDocument(resp).toJson(QJsonDocument::Compact).toStdString() << "\n";
+        return 0;
+    }
+
     // Single-instance handoff: forward files or activate existing running instance without duplicate listeners!
-    if (previewWaveMode < 0 && initialTab < 0) {
+    if (!isOverlayWorker && previewWaveMode < 0 && initialTab < 0) {
         QJsonObject cmd;
         if (!initialPaths.isEmpty()) {
             QJsonArray arr;
@@ -90,20 +208,17 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // Minimize retained CPU image copies & avoid loading external Kvantum widget SVG themes just for tray QMenu
+    configureHybridGpuMesaIfAppropriate();
     if (qEnvironmentVariableIsEmpty("QSG_TRANSIENT_IMAGES"))
         qputenv("QSG_TRANSIENT_IMAGES", "1");
     qunsetenv("QT_STYLE_OVERRIDE");
+    qunsetenv("QT_QPA_PLATFORMTHEME");
 
-    QQuickStyle::setStyle(QStringLiteral("Basic"));
-    QApplication::setStyle(QStringLiteral("Fusion"));
-    QApplication app(argc, argv);
-    QPixmapCache::setCacheLimit(2048);
+    QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("ZenDrop"));
     app.setApplicationDisplayName(QStringLiteral("ZenDrop"));
-    app.setApplicationVersion(QStringLiteral("1.0.0"));
+    app.setApplicationVersion(QStringLiteral("1.1.0"));
     app.setDesktopFileName(QStringLiteral("io.github.zendrop.ZenDrop"));
-    app.setWindowIcon(QIcon(QStringLiteral(":/icons/zendrop.svg")));
 
     ConfigStore config;
     QString err;
@@ -113,7 +228,20 @@ int main(int argc, char* argv[]) {
     }
 
     const AppSettings cfg = config.settings();
-    // Section 5.D: A fully disabled ZenDrop installation should not retain unnecessary background processes
+
+    // Short-lived isolated overlay renderer process spawned on demand by background receiver
+    if (isOverlayWorker) {
+        const ZendropUiApi* ui = loadUiPlugin(&err);
+        if (!ui) {
+            std::cerr << "ZenDrop overlay worker error: " << err.toStdString() << "\n";
+            return 1;
+        }
+        const RuntimeEnvironment env = EnvironmentDetector::detect(true);
+        CaelestiaThemeAdapter caelestiaTheme;
+        return ui->runOverlayWorker(argc, argv, &config, &caelestiaTheme, &env);
+    }
+
+    // Section 3: A disabled ZenDrop installation retains ZERO background processes & ZERO RAM
     if (startInBackground && previewWaveMode < 0 && (!cfg.zendropEnabled || !cfg.backgroundReceiving)) {
         return 0;
     }
@@ -129,38 +257,69 @@ int main(int argc, char* argv[]) {
     TransferEngine transferEngine(&identity, &config);
     DiscoveryService discovery;
     CaelestiaThemeAdapter caelestiaTheme;
-    OverlayController overlayController(nullptr, &config, &caelestiaTheme, env);
-    AppController controller(&identity, &config, &discovery, &transferEngine, &caelestiaTheme, &overlayController, env);
+    WorkerOverlayHost overlayHost(&config, env);
+    AppController controller(&identity, &config, &discovery, &transferEngine, &caelestiaTheme, &overlayHost, env);
+
+    auto ensureUiLoaded = [&]() -> QWindow* {
+        QString uiErr;
+        const ZendropUiApi* ui = loadUiPlugin(&uiErr);
+        if (!ui) {
+            std::cerr << "Failed to load ZenDrop UI module: " << uiErr.toStdString() << "\n";
+            return nullptr;
+        }
+        const bool startHidden = false;
+        return ui->ensureMainWindow(&controller, &config, &caelestiaTheme, &env, &overlayHost, startHidden);
+    };
+    controller.setUiLoaderCallback(ensureUiLoaded);
+    controller.setUiUnloaderCallback([&controller, &overlayHost]() {
+        if (g_uiPluginLoaded) {
+            if (const ZendropUiApi* ui = loadUiPlugin())
+                ui->destroyMainWindow(&controller, &overlayHost);
+        }
+    });
+
+    controller.setLegacyTrayCallbacks(
+        [&controller]() -> bool {
+            const ZendropUiApi* ui = loadUiPlugin();
+            return ui ? ui->setupLegacyTray(&controller) : false;
+        },
+        [](bool en, bool vis, bool canVis, const QString& status) {
+            if (const ZendropUiApi* ui = loadUiPlugin())
+                ui->syncLegacyTray(en, vis, canVis, status);
+        });
 
     // Apply initial network policy (honours zendropEnabled, discoverable, allowIncomingRequests)
     controller.applyRuntimeNetworkPolicy();
 
-    std::unique_ptr<QQmlApplicationEngine> qmlEngine;
-    QQuickWindow* mainWindow = nullptr;
-
-    auto ensureUiLoaded = [&]() -> QWindow* {
-        if (qmlEngine)
-            return mainWindow;
-        qmlEngine = std::make_unique<QQmlApplicationEngine>();
-        overlayController.attachQmlEngine(qmlEngine.get());
-        qmlEngine->rootContext()->setContextProperty(QStringLiteral("App"), &controller);
-        qmlEngine->rootContext()->setContextProperty(QStringLiteral("StartHidden"), startInBackground && config.settings().backgroundReceiving);
-        qmlEngine->load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
-        if (!qmlEngine->rootObjects().isEmpty()) {
-            mainWindow = qobject_cast<QQuickWindow*>(qmlEngine->rootObjects().first());
-            controller.attachMainWindow(mainWindow);
-        }
-        return mainWindow;
-    };
-    controller.setUiLoaderCallback(ensureUiLoaded);
-
     SingleInstance singleInst;
     singleInst.startListening();
     singleInst.setStatusProvider([&controller]() { return controller.liveStatusJson(); });
-    singleInst.setCustomCommandHandler([&controller, &overlayController](const QJsonObject& cmd) {
+    singleInst.setCustomCommandHandler([&controller, &config, &overlayHost](const QJsonObject& cmd) {
         const QString act = cmd.value(QStringLiteral("action")).toString();
         QJsonObject r{{QStringLiteral("ok"), true}};
-        if (act == QLatin1String("remote_invite")) {
+        if (act == QLatin1String("reload_settings")) {
+            config.reload();
+            controller.applyRuntimeNetworkPolicy();
+        } else if (act == QLatin1String("close_window")) {
+            if (!controller.requestCloseMainWindowToBackground()) {
+                controller.quitApplication();
+            }
+        } else if (act == QLatin1String("preview_wave")) {
+            const int mode = cmd.value(QStringLiteral("mode")).toInt(0);
+            const int freezeMs = cmd.value(QStringLiteral("freezeAtMs")).toInt(-1);
+            controller.previewFluidWave(mode, freezeMs);
+            if (freezeMs < 0 && (mode == 0 || mode == 3 || mode == 7)) {
+                QTimer::singleShot(2850, &overlayHost, [&overlayHost]() {
+                    overlayHost.dismissActive(true);
+                });
+            }
+        } else if (act == QLatin1String("nearby_accept")) {
+            const QString sid = controller.pendingRequestMap().value(QStringLiteral("sessionId")).toString();
+            controller.acceptIncomingRequest(sid, cmd.value(QStringLiteral("trust")).toBool(false));
+        } else if (act == QLatin1String("nearby_decline")) {
+            const QString sid = controller.pendingRequestMap().value(QStringLiteral("sessionId")).toString();
+            controller.declineIncomingRequest(sid);
+        } else if (act == QLatin1String("remote_invite")) {
             QStringList paths;
             for (const QJsonValue& v : cmd.value(QStringLiteral("paths")).toArray())
                 if (!v.toString().isEmpty()) paths.append(v.toString());
@@ -177,7 +336,7 @@ int main(int argc, char* argv[]) {
         } else if (act == QLatin1String("remote_cancel")) {
             controller.cancelRemoteSession();
         } else if (act == QLatin1String("overlay_metrics")) {
-            const OverlayMetrics m = overlayController.lastMetrics();
+            const OverlayMetrics m = overlayHost.lastMetrics();
             r[QStringLiteral("frames")] = m.frameCount;
             r[QStringLiteral("droppedFrames")] = m.droppedFrames;
             r[QStringLiteral("avgFps")] = m.avgFps;
@@ -193,21 +352,27 @@ int main(int argc, char* argv[]) {
     QObject::connect(&singleInst, &SingleInstance::sendFilesRequested, &controller, &AppController::preloadSharedPaths);
     QObject::connect(&singleInst, &SingleInstance::activateRequested, &controller, &AppController::showMainWindow);
 
-    app.setQuitOnLastWindowClosed(!cfg.backgroundReceiving);
+    app.setQuitOnLastWindowClosed(!cfg.backgroundReceiving && previewWaveMode < 0);
     QObject::connect(&controller, &AppController::settingsChanged, &app, [&]() {
-        app.setQuitOnLastWindowClosed(!config.settings().backgroundReceiving);
+        app.setQuitOnLastWindowClosed(!config.settings().backgroundReceiving && previewWaveMode < 0);
     });
 
-    // Setup lightweight system tray (works both before and after lazy QML initialization!)
+    // Setup native D-Bus StatusNotifierItem tray (zero Qt6::Widgets / QML overhead!)
     controller.setupTray(nullptr);
 
-    const bool deferQmlForBackground = startInBackground && cfg.backgroundReceiving &&
-                                       initialPaths.isEmpty() && previewWaveMode < 0 && initialTab < 0;
+    const bool deferQmlForBackground = (startInBackground && cfg.backgroundReceiving &&
+                                        initialPaths.isEmpty() && previewWaveMode < 0 && initialTab < 0) ||
+                                       (previewWaveMode >= 0 && initialPaths.isEmpty() && initialTab < 0);
 
+    QWindow* mainWindow = nullptr;
     if (!deferQmlForBackground) {
-        if (!ensureUiLoaded()) {
+        mainWindow = ensureUiLoaded();
+        if (!mainWindow) {
             std::cerr << "Failed to load ZenDrop UI.\n";
             return 1;
+        }
+        if (config.settings().zendropEnabled && !discovery.isBrowsing()) {
+            discovery.startBrowsing();
         }
     }
     ::malloc_trim(0);
@@ -222,7 +387,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (initialTab >= 0) {
-        QTimer::singleShot(150, &controller, [&controller, &mainWindow, initialTab, initialRemoteSubmode]() {
+        QTimer::singleShot(150, &controller, [&controller, mainWindow, initialTab, initialRemoteSubmode]() {
             if (mainWindow && !initialRemoteSubmode.isEmpty())
                 mainWindow->setProperty("initialRemoteSubmode", initialRemoteSubmode);
             emit controller.navigateToTab(initialTab);
@@ -230,7 +395,15 @@ int main(int argc, char* argv[]) {
     }
 
     if (previewWaveMode >= 0) {
-        QObject::connect(&overlayController, &OverlayController::overlayFinished, &app, [&app, previewFreezeMs](const OverlayMetrics& m) {
+        // Run preview directly via in-process OverlayController so --preview-wave / --preview-at-ms
+        // renders synchronously in the current process for deterministic visual QA & frame benchmarks
+        const ZendropUiApi* ui = loadUiPlugin(&err);
+        if (!ui) {
+            std::cerr << "Failed to load UI module for preview: " << err.toStdString() << "\n";
+            return 1;
+        }
+        ui->attachStandaloneOverlay(&config, &caelestiaTheme, &env, &overlayHost);
+        QObject::connect(&overlayHost, &IOverlayHost::overlayFinished, &app, [&app, previewFreezeMs](const OverlayMetrics& m) {
             std::cout << "{\"overlayMetrics\":{\"adapter\":\"" << m.adapterUsed.toStdString()
                       << "\",\"blurMode\":\"" << m.blurMode.toStdString()
                       << "\",\"preset\":\"" << m.presetUsed.toStdString()
@@ -256,19 +429,22 @@ int main(int argc, char* argv[]) {
                 QTimer::singleShot(20, &app, &QCoreApplication::quit);
             }
         });
-        QTimer::singleShot(250, &controller, [&controller, &overlayController, previewWaveMode, previewFreezeMs]() {
+        QTimer::singleShot(180, &controller, [&controller, &overlayHost, previewWaveMode, previewFreezeMs]() {
             controller.previewFluidWave(previewWaveMode, previewFreezeMs);
             if (previewFreezeMs < 0 && (previewWaveMode == 0 || previewWaveMode == 3 || previewWaveMode == 7)) {
-                QTimer::singleShot(2850, &overlayController, [&overlayController]() {
-                    overlayController.dismissActive(true);
+                QTimer::singleShot(2850, &overlayHost, [&overlayHost]() {
+                    overlayHost.dismissActive(true);
                 });
             }
         });
     }
 
     const int exitCode = app.exec();
-    overlayController.dismissActive(false);
-    overlayController.attachQmlEngine(nullptr);
-    qmlEngine.reset();
+    overlayHost.dismissActive(false);
+    if (g_uiPluginLoaded) {
+        if (const ZendropUiApi* ui = loadUiPlugin()) {
+            ui->destroyMainWindow(&controller, &overlayHost);
+        }
+    }
     return exitCode;
 }

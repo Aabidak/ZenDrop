@@ -13,6 +13,7 @@ Window {
     property bool hasSnapshot: false
     property bool reducedMotion: false
     property real intensity: 0.85
+    property real frostedBlur: 1.0
     property real totalDurationSec: 2.05
     property real freezeAtSec: -1.0
     property color glassAccent: "#38bdf8"
@@ -22,10 +23,16 @@ Window {
     property bool waveActive: false
     property bool dismissing: false
 
-    readonly property int halfW: Math.max(64, Math.round(width * 0.58))
-    readonly property int halfH: Math.max(64, Math.round(height * 0.58))
-    readonly property int thirdW: Math.max(48, Math.round(width * 0.44))
-    readonly property int thirdH: Math.max(48, Math.round(height * 0.44))
+    readonly property real clampedFrost: Math.max(0.0, Math.min(1.5, frostedBlur))
+    readonly property bool frostEnabled: hasSnapshot && clampedFrost > 0.01
+    // Keep hardware-bilinear 13-tap Gaussian offsets <= 1.0 texel step to prevent comb aliasing;
+    // for >100% frost (1.0..1.5), smoothly downsample the offscreen pyramid (wider optical sigma + fewer shaded pixels!).
+    readonly property real frostStepScale: Math.min(1.0, clampedFrost)
+    readonly property real frostResScale: clampedFrost > 1.0 ? (1.0 / (1.0 + (clampedFrost - 1.0) * 1.35)) : 1.0
+    readonly property int halfW: Math.max(64, Math.round(width * 0.58 * frostResScale))
+    readonly property int halfH: Math.max(64, Math.round(height * 0.58 * frostResScale))
+    readonly property int thirdW: Math.max(48, Math.round(width * 0.44 * frostResScale))
+    readonly property int thirdH: Math.max(48, Math.round(height * 0.44 * frostResScale))
     readonly property bool keepBlurPyramidLive: warmupFrames < 6 || freezeAtSec >= 0.0
 
     signal waveCompleted()
@@ -136,15 +143,15 @@ Window {
         smooth: true
     }
 
-    // Stage 1: Mid-frost separable Gaussian (0.58x res -> effective sigma ~ 3.8 px)
+    // Stage 1: Mid-frost separable Gaussian (0.58x res -> effective sigma ~ 3.8 px @ 100%, scaled by frostedBlur)
     ShaderEffect {
         id: midBlurHNode
         width: waveWin.halfW
         height: waveWin.halfH
-        visible: waveWin.hasSnapshot
+        visible: waveWin.frostEnabled
         blending: false
         readonly property variant srcTex: sharpSnapTex
-        readonly property real stepX: 0.72 / Math.max(1.0, width)
+        readonly property real stepX: (0.72 * waveWin.frostStepScale) / Math.max(1.0, width)
         readonly property real stepY: 0.0
         fragmentShader: "qrc:/shaders/gaussian_blur.frag.qsb"
     }
@@ -154,7 +161,7 @@ Window {
         width: waveWin.halfW
         height: waveWin.halfH
         sourceItem: midBlurHNode
-        live: waveWin.keepBlurPyramidLive
+        live: waveWin.frostEnabled && waveWin.keepBlurPyramidLive
         hideSource: true
         visible: false
         smooth: true
@@ -164,11 +171,11 @@ Window {
         id: midBlurVNode
         width: waveWin.halfW
         height: waveWin.halfH
-        visible: waveWin.hasSnapshot
+        visible: waveWin.frostEnabled
         blending: false
         readonly property variant srcTex: midBlurHTex
         readonly property real stepX: 0.0
-        readonly property real stepY: 0.72 / Math.max(1.0, height)
+        readonly property real stepY: (0.72 * waveWin.frostStepScale) / Math.max(1.0, height)
         fragmentShader: "qrc:/shaders/gaussian_blur.frag.qsb"
     }
 
@@ -177,21 +184,21 @@ Window {
         width: waveWin.halfW
         height: waveWin.halfH
         sourceItem: midBlurVNode
-        live: waveWin.keepBlurPyramidLive
+        live: waveWin.frostEnabled && waveWin.keepBlurPyramidLive
         hideSource: true
         visible: false
         smooth: true
     }
 
-    // Stage 2: Satin frosted-glass separable Gaussian (0.44x cascaded -> sigma ~ 7.4 px: soft frosted glass, legible shapes!)
+    // Stage 2: Satin frosted-glass separable Gaussian (0.44x cascaded -> sigma ~ 7.4 px @ 100%, scaled by frostedBlur)
     ShaderEffect {
         id: deepBlurHNode
         width: waveWin.thirdW
         height: waveWin.thirdH
-        visible: waveWin.hasSnapshot
+        visible: waveWin.frostEnabled
         blending: false
         readonly property variant srcTex: frostMidTex
-        readonly property real stepX: 0.88 / Math.max(1.0, width)
+        readonly property real stepX: (0.88 * waveWin.frostStepScale) / Math.max(1.0, width)
         readonly property real stepY: 0.0
         fragmentShader: "qrc:/shaders/gaussian_blur.frag.qsb"
     }
@@ -201,7 +208,7 @@ Window {
         width: waveWin.thirdW
         height: waveWin.thirdH
         sourceItem: deepBlurHNode
-        live: waveWin.keepBlurPyramidLive
+        live: waveWin.frostEnabled && waveWin.keepBlurPyramidLive
         hideSource: true
         visible: false
         smooth: true
@@ -211,11 +218,11 @@ Window {
         id: deepBlurVNode
         width: waveWin.thirdW
         height: waveWin.thirdH
-        visible: waveWin.hasSnapshot
+        visible: waveWin.frostEnabled
         blending: false
         readonly property variant srcTex: deepBlurHTex
         readonly property real stepX: 0.0
-        readonly property real stepY: 0.88 / Math.max(1.0, height)
+        readonly property real stepY: (0.88 * waveWin.frostStepScale) / Math.max(1.0, height)
         fragmentShader: "qrc:/shaders/gaussian_blur.frag.qsb"
     }
 
@@ -224,7 +231,7 @@ Window {
         width: waveWin.thirdW
         height: waveWin.thirdH
         sourceItem: deepBlurVNode
-        live: waveWin.keepBlurPyramidLive
+        live: waveWin.frostEnabled && waveWin.keepBlurPyramidLive
         hideSource: true
         visible: false
         smooth: true
@@ -252,7 +259,7 @@ Window {
             // Scale approved Signature amplitude (0.0165 @ default 0.85 intensity)
             readonly property real refractAmp: (0.0165 / 0.85) * Math.max(0.30, Math.min(1.0, waveWin.intensity)) * (waveWin.waveMode === 2 ? 0.82 : 1.0)
             readonly property real waveHalfWidth: 0.175
-            readonly property real frostStrength: (waveWin.waveMode === 2 ? 0.82 : 1.0)
+            readonly property real frostStrength: Math.min(1.0, waveWin.clampedFrost) * (waveWin.waveMode === 2 ? 0.82 : 1.0)
             readonly property real highlightSubtle: 0.020
             readonly property real hasSnapshot: waveWin.hasSnapshot ? 1.0 : 0.0
             readonly property real tintR: waveWin.glassAccent.r

@@ -201,6 +201,7 @@ private:
     void closeReceiveFd(ActiveRecvCtx* rctx, bool unlinkPart);
     void closeSendFd(ActiveSendCtx* sctx);
     void finalizeTransferHistory(const TransferState& ts);
+    void pruneTerminalTransfers();
     void cleanupSession(const QString& sid, bool notifyDisconnect, bool gracefulFlush = false);
     void failSession(SessionCtx* s, const QString& reason);
 

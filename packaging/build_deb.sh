@@ -22,7 +22,8 @@ echo "[2/5] Staging FHS package tree..."
 rm -rf "${STAGE_DIR}"
 mkdir -p "${STAGE_DIR}/DEBIAN"
 DESTDIR="${STAGE_DIR}" cmake --install "${BUILD_DIR}"
-strip --strip-unneeded "${STAGE_DIR}/usr/bin/zendrop"
+strip --strip-debug "${STAGE_DIR}/usr/bin/zendrop"
+find "${STAGE_DIR}/usr/lib" -name 'libzendrop_ui.so' -exec strip --strip-unneeded {} +
 
 mkdir -p "${STAGE_DIR}/usr/share/doc/zendrop"
 cp -p "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/usr/share/doc/zendrop/copyright"

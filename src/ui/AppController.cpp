@@ -1,5 +1,6 @@
 #include "AppController.h"
 #include "QrSvg.h"
+#include "SniTrayIcon.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -10,8 +11,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
-#include <QIcon>
-#include <QMenu>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -41,7 +40,7 @@ AppController::AppController(Identity* identity,
                              DiscoveryService* discovery,
                              TransferEngine* engine,
                              CaelestiaThemeAdapter* caelestia,
-                             OverlayController* overlay,
+                             IOverlayHost* overlay,
                              const RuntimeEnvironment& env,
                              QObject* parent)
     : QObject(parent),
@@ -55,6 +54,13 @@ AppController::AppController(Identity* identity,
     connect(m_discovery, &DiscoveryService::peersChanged, this, &AppController::peersChanged);
 
     connect(m_engine, &TransferEngine::incomingConnectionRequest, this, [this](const PeerSessionInfo& s) {
+        TrustedPeer pinnedPeer;
+        if (s.trusted && !m_config->settings().requireRequestConfirm &&
+            m_config->findTrustedById(s.peerDeviceId, &pinnedPeer) && pinnedPeer.autoAcceptTransfers) {
+            m_engine->acceptConnection(s.sessionId, true, true);
+            return;
+        }
+
         m_pendingRequest = s;
         m_hasPendingRequest = true;
         m_pendingRequestIsRemote = false;
@@ -265,15 +271,15 @@ AppController::AppController(Identity* identity,
     });
 
     if (m_overlay) {
-        connect(m_overlay, &OverlayController::requestAccepted, this, &AppController::acceptIncomingRequest);
-        connect(m_overlay, &OverlayController::requestDeclined, this, &AppController::declineIncomingRequest);
-        connect(m_overlay, &OverlayController::pendingRequestCancelled, this, [this](const QString& sid) {
+        connect(m_overlay, &IOverlayHost::requestAccepted, this, &AppController::acceptIncomingRequest);
+        connect(m_overlay, &IOverlayHost::requestDeclined, this, &AppController::declineIncomingRequest);
+        connect(m_overlay, &IOverlayHost::pendingRequestCancelled, this, [this](const QString& sid) {
             if (sid.startsWith(QLatin1String("rm-")))
                 cancelRemoteSession();
             else
                 cancelOutgoingConnection();
         });
-        connect(m_overlay, &OverlayController::fallbackNoticeNeeded, this, &AppController::sendDesktopNotification);
+        connect(m_overlay, &IOverlayHost::fallbackNoticeNeeded, this, &AppController::sendDesktopNotification);
     }
 
     m_remoteCountdownTimer.setInterval(1000);
@@ -292,8 +298,57 @@ void AppController::setUiLoaderCallback(std::function<QWindow*()> loader) {
     m_uiLoader = std::move(loader);
 }
 
+void AppController::setUiUnloaderCallback(std::function<void()> unloader) {
+    m_uiUnloader = std::move(unloader);
+}
+
+bool AppController::requestCloseMainWindowToBackground() {
+    const AppSettings s = m_config->settings();
+    if (s.zendropEnabled && s.backgroundReceiving && m_uiUnloader) {
+        if (m_mainWindow)
+            m_mainWindow->hide();
+        QTimer::singleShot(0, this, [this]() {
+            if (m_uiUnloader)
+                m_uiUnloader();
+            onMainWindowClosedToBackground();
+        });
+        return true;
+    }
+    return false;
+}
+
+void AppController::setLegacyTrayCallbacks(LegacyTraySetupFn setupFn, LegacyTraySyncFn syncFn) {
+    m_legacyTraySetup = std::move(setupFn);
+    m_legacyTraySync = std::move(syncFn);
+}
+
 void AppController::attachMainWindow(QWindow* mainWindow) {
     m_mainWindow = mainWindow;
+}
+
+void AppController::onMainWindowClosedToBackground() {
+    m_mainWindow = nullptr;
+    // Event-driven discovery: idle background receiver does NOT need avahi-browse or UDP multicast listening!
+    m_discovery->stopBrowsing();
+    if (m_wormhole && !m_wormhole->isActive()) {
+        resetRemoteState();
+    }
+    const AppSettings s = m_config->settings();
+    if (!s.zendropEnabled || !s.backgroundReceiving) {
+        quitApplication();
+    }
+}
+
+void AppController::quitApplication() {
+    m_discovery->stopAll();
+    m_engine->stopAllAndClose(QStringLiteral("ZenDrop quitting"));
+    if (m_wormhole) {
+        m_wormhole->releaseAllResources();
+        m_wormhole.reset();
+    }
+    if (m_overlay)
+        m_overlay->dismissActive(false);
+    QCoreApplication::quit();
 }
 
 void AppController::showMainWindow() {
@@ -304,6 +359,9 @@ void AppController::showMainWindow() {
         m_mainWindow->show();
         m_mainWindow->raise();
         m_mainWindow->requestActivate();
+        if (m_config->settings().zendropEnabled && !m_discovery->isBrowsing()) {
+            m_discovery->startBrowsing();
+        }
     }
     emit requestShowWindow();
 }
@@ -311,70 +369,41 @@ void AppController::showMainWindow() {
 void AppController::setupTray(QWindow* mainWindow) {
     if (mainWindow)
         m_mainWindow = mainWindow;
-    if (!QSystemTrayIcon::isSystemTrayAvailable() || m_tray)
+    if (m_sniTray || m_legacyTrayActive)
         return;
 
-    const bool sysDark = QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Light;
-    const QString trayIconRes = sysDark
-        ? QStringLiteral(":/icons/zendrop-tray-dark.svg")
-        : QStringLiteral(":/icons/zendrop-tray-light.svg");
+    auto* sni = new SniTrayIcon(this);
+    if (sni->registerOnSessionBus()) {
+        m_sniTray = sni;
+        connect(m_sniTray, &SniTrayIcon::openRequested, this, &AppController::showMainWindow);
+        connect(m_sniTray, &SniTrayIcon::toggleEnabledRequested, this, [this](bool enabled) {
+            setSetting(QStringLiteral("zendropEnabled"), enabled);
+        });
+        connect(m_sniTray, &SniTrayIcon::toggleVisibleRequested, this, [this](bool visible) {
+            if (visible)
+                setSetting(QStringLiteral("hiddenTrustedOnly"), false);
+            setSetting(QStringLiteral("discoverable"), visible);
+        });
+        connect(m_sniTray, &SniTrayIcon::openReceivedRequested, this, &AppController::openReceivedFolder);
+        connect(m_sniTray, &SniTrayIcon::quitRequested, this, &AppController::quitApplication);
+        syncTrayState();
+        return;
+    }
+    delete sni;
 
-    m_tray = new QSystemTrayIcon(QIcon(trayIconRes), this);
-    m_tray->setToolTip(QStringLiteral("ZenDrop — Share seamlessly"));
-
-    auto* menu = new QMenu();
-    QAction* openAct = menu->addAction(QStringLiteral("Open ZenDrop"));
-    menu->addSeparator();
-
-    m_trayEnabledAct = menu->addAction(QStringLiteral("ZenDrop Enabled"));
-    m_trayEnabledAct->setCheckable(true);
-
-    m_trayVisibleAct = menu->addAction(QStringLiteral("Visible to Nearby Devices"));
-    m_trayVisibleAct->setCheckable(true);
-
-    m_trayStatusAct = menu->addAction(QStringLiteral("Status: Ready"));
-    m_trayStatusAct->setEnabled(false);
-
-    menu->addSeparator();
-    QAction* recvAct = menu->addAction(QStringLiteral("Open Received Folder"));
-    QAction* quitAct = menu->addAction(QStringLiteral("Quit ZenDrop"));
-
-    connect(openAct, &QAction::triggered, this, &AppController::showMainWindow);
-    connect(m_trayEnabledAct, &QAction::triggered, this, [this](bool checked) {
-        setSetting(QStringLiteral("zendropEnabled"), checked);
-    });
-    connect(m_trayVisibleAct, &QAction::triggered, this, [this](bool checked) {
-        if (checked)
-            setSetting(QStringLiteral("hiddenTrustedOnly"), false);
-        setSetting(QStringLiteral("discoverable"), checked);
-    });
-    connect(recvAct, &QAction::triggered, this, &AppController::openReceivedFolder);
-    connect(quitAct, &QAction::triggered, this, [this]() {
-        m_discovery->stopAll();
-        m_engine->stopAllAndClose(QStringLiteral("ZenDrop quitting"));
-        QCoreApplication::quit();
-    });
-    connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
-        if (reason == QSystemTrayIcon::Trigger) {
-            showMainWindow();
-        }
-    });
-
-    m_tray->setContextMenu(menu);
-    syncTrayState();
-    m_tray->show();
+    // Fallback for bare X11 environments without a D-Bus StatusNotifierWatcher host
+    if (m_legacyTraySetup && m_legacyTraySetup()) {
+        m_legacyTrayActive = true;
+        syncTrayState();
+    }
 }
 
 void AppController::syncTrayState() {
-    if (!m_tray)
+    if (!m_sniTray && !m_legacyTrayActive)
         return;
     const AppSettings s = m_config->settings();
-    if (m_trayEnabledAct)
-        m_trayEnabledAct->setChecked(s.zendropEnabled);
-    if (m_trayVisibleAct) {
-        m_trayVisibleAct->setEnabled(s.zendropEnabled && s.allowIncomingRequests);
-        m_trayVisibleAct->setChecked(s.zendropEnabled && s.discoverable && !s.hiddenTrustedOnly);
-    }
+    const bool canToggleVisible = s.zendropEnabled && s.allowIncomingRequests;
+    const bool nearbyVisible = s.zendropEnabled && s.discoverable && !s.hiddenTrustedOnly;
 
     QString statusLine = QStringLiteral("Status: Ready");
     if (!s.zendropEnabled) {
@@ -398,9 +427,13 @@ void AppController::syncTrayState() {
                 : QStringLiteral("Status: Hidden · Ready to send");
         }
     }
-    if (m_trayStatusAct)
-        m_trayStatusAct->setText(statusLine);
-    m_tray->setToolTip(QStringLiteral("ZenDrop — ") + statusLine);
+
+    const bool sysDark = QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Light;
+    if (m_sniTray) {
+        m_sniTray->updateState(s.zendropEnabled, nearbyVisible, canToggleVisible, statusLine, sysDark);
+    } else if (m_legacyTrayActive && m_legacyTraySync) {
+        m_legacyTraySync(s.zendropEnabled, nearbyVisible, canToggleVisible, statusLine);
+    }
 }
 
 void AppController::applyRuntimeNetworkPolicy() {
@@ -408,8 +441,11 @@ void AppController::applyRuntimeNetworkPolicy() {
     if (!s.zendropEnabled) {
         m_discovery->stopAll();
         m_engine->stopAllAndClose(QStringLiteral("ZenDrop disabled by user"));
-        if (m_wormhole && m_wormhole->isActive())
-            m_wormhole->cancelActiveSession();
+        if (m_wormhole) {
+            if (m_wormhole->isActive())
+                m_wormhole->cancelActiveSession();
+            resetRemoteState();
+        }
         if (m_overlay)
             m_overlay->dismissActive(false);
         m_hasActiveSession = false;
@@ -421,13 +457,21 @@ void AppController::applyRuntimeNetworkPolicy() {
         emit pendingOfferChanged();
         emit peersChanged();
         emit transfersChanged();
+        // Section 3 Target: When ZenDrop is disabled and no UI window is open, retain zero background processes!
+        if (!isMainWindowOpen()) {
+            QTimer::singleShot(0, this, &AppController::quitApplication);
+        }
     } else {
         if (!m_engine->isListening()) {
             QString err;
             m_engine->startListening(s.listenPort, &err);
         }
         m_discovery->configure(m_identity->deviceId(), s.deviceName, s.avatarId, m_engine->listenPort(), s.preferredInterface);
-        m_discovery->startBrowsing();
+        // Only run active LAN browsing (avahi-browse + multicast listener) while the UI window is open!
+        if (isMainWindowOpen())
+            m_discovery->startBrowsing();
+        else
+            m_discovery->stopBrowsing();
         m_discovery->setDiscoverable(s.onboardingCompleted && s.discoverable && !s.hiddenTrustedOnly && s.allowIncomingRequests);
     }
     syncTrayState();
@@ -1506,7 +1550,8 @@ QJsonObject AppController::liveStatusJson() const {
     o[QStringLiteral("remoteCode")] = m_wormhole ? m_wormhole->invitationCode() : QString();
     o[QStringLiteral("remoteOverlayEvents")] = m_remoteOverlayCount;
     o[QStringLiteral("overlayMode")] = m_env.overlayMode;
-    o[QStringLiteral("uiLoaded")] = (m_overlay && m_overlay->hasQmlEngine());
+    o[QStringLiteral("uiLoaded")] = (m_mainWindow != nullptr);
+    o[QStringLiteral("browsingActive")] = m_discovery->isBrowsing();
     return o;
 }
 

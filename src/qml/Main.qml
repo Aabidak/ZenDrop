@@ -20,6 +20,12 @@ ApplicationWindow {
 
     Component.onDestruction: shuttingDown = true
 
+    onClosing: function(close) {
+        if (App.requestCloseMainWindowToBackground()) {
+            close.accepted = false
+        }
+    }
+
     property Theme theme: Theme {}
 
     Connections {
