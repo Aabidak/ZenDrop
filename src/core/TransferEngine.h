@@ -47,7 +47,9 @@ struct TransferFileSpec {
     QString resumePrefixSha256;
     QString partPath;
     QString finalPath;
+    bool isDirectory = false;
     bool skipped = false;
+    bool completed = false;
 };
 
 struct TransferState {
@@ -55,9 +57,14 @@ struct TransferState {
     QString sessionId;
     QString direction; // send | receive
     QString peerDeviceId;
+    QString peerFingerprint;
     QString peerName;
-    QString status; // offered | active | completed | cancelled | failed | rejected
+    QString peerHost;
+    quint16 peerPort = 0;
+    QString status; // queued | offered | active | paused | completed | cancelled | failed | rejected
     QString errorMessage;
+    bool isTextNote = false;
+    QStringList sourcePaths;
     QList<TransferFileSpec> files;
     int currentFileIndex = 0;
     qint64 currentFileTransferredBytes = 0;
@@ -100,20 +107,30 @@ public:
     void disconnectSession(const QString& sessionId);
 
     // Sharing actions (once connected)
-    QString sendFiles(const QString& sessionId, const QStringList& localPaths, QString* errorOut = nullptr);
+    QString sendFiles(const QString& sessionId,
+                      const QStringList& localPaths,
+                      QString* errorOut = nullptr,
+                      bool isTextNote = false);
     void acceptTransfer(const QString& transferId, const QString& conflictPolicyOverride = {});
     void declineTransfer(const QString& transferId);
+    bool pauseTransfer(const QString& transferId);
+    bool resumeTransfer(const QString& transferId);
     void cancelTransfer(const QString& transferId);
+    QString retryTransfer(const QString& transferId, QString* errorOut = nullptr);
+    bool promoteQueuedTransfer(const QString& transferId);
+    void clearFinishedTransfers();
     void requestFilesFromPeer(const QString& sessionId, const QString& note = {});
 
     // Introspection
     QList<PeerSessionInfo> activeSessions() const;
     QList<TransferState> activeTransfers() const;
     bool findSession(const QString& sessionId, PeerSessionInfo* out) const;
+    bool findConnectedSessionForPeer(const QString& peerDeviceId, QString* sessionIdOut) const;
 
     // Test hook: simulate corrupted byte injection on next outgoing chunk (default false)
     void setTestCorruptOutgoingChunk(bool enable) { m_testCorruptChunk = enable; }
     void setRequestExpiryMs(int ms) { m_requestExpiryMs = qBound(200, ms, 120000); }
+    void setConnectTimeoutMs(int ms) { m_connectTimeoutMs = qBound(200, ms, 60000); }
 
 signals:
     void incomingConnectionRequest(const PeerSessionInfo& session);
@@ -146,6 +163,9 @@ private:
         int approvedPreviewCount = 0;
         qint64 approvedPreviewBytes = 0;
         QStringList approvedPreviewNames;
+        QStringList autoSendPathsOnConfirm;
+        bool autoSendIsTextNote = false;
+        QTimer* connectTimer = nullptr;
         QTimer* expiryTimer = nullptr;
         bool closing = false;
     };
@@ -160,6 +180,7 @@ private:
         qint64 lastSpeedMs = 0;
         QTimer* throttleTimer = nullptr;
         bool awaitingDecision = true;
+        bool queued = false;
     };
 
     struct ActiveRecvCtx {
@@ -194,8 +215,13 @@ private:
     void handleFileComplete(SessionCtx* s, const QJsonObject& o);
     void handleTransferComplete(SessionCtx* s, const QJsonObject& o);
     void handleTransferCancel(SessionCtx* s, const QJsonObject& o);
+    void handleTransferPause(SessionCtx* s, const QJsonObject& o);
+    void handleTransferResume(SessionCtx* s, const QJsonObject& o);
     void handleFileRequest(SessionCtx* s, const QJsonObject& o);
 
+    void dispatchQueuedSendOffer(const QString& transferId);
+    void pumpTransferQueue();
+    int countRunningOutgoingTransfers() const;
     void pumpNextSendChunk(const QString& transferId);
     void finishReceiveFile(ActiveRecvCtx* rctx, TransferState* ts);
     void closeReceiveFd(ActiveRecvCtx* rctx, bool unlinkPart);
@@ -216,7 +242,9 @@ private:
     QString m_pairToken;
     qint64 m_pairTokenExpiresAt = 0;
     int m_requestExpiryMs = kRequestExpirySec * 1000;
+    int m_connectTimeoutMs = 12000;
     bool m_testCorruptChunk = false;
+    QStringList m_sendQueueOrder;
 
     QHash<QString, std::shared_ptr<SessionCtx>> m_sessions;
     QHash<QString, TransferState> m_transfers;

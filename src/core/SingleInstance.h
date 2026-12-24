@@ -16,6 +16,7 @@ public:
 
     static QString socketName();
     static QString lockFilePath();
+    static QString tokenFilePath();
     static bool sendCommand(const QJsonObject& cmd, QJsonObject* responseOut = nullptr, int timeoutMs = 800);
 
     bool startListening(QString* errorOut = nullptr);
@@ -31,6 +32,7 @@ private slots:
 
 private:
     int m_lockFd = -1;
+    QByteArray m_ipcTokenHex;
     QLocalServer* m_server = nullptr;
     std::function<QJsonObject()> m_statusProvider;
     std::function<QJsonObject(const QJsonObject&)> m_customHandler;

@@ -58,11 +58,19 @@ struct TrustedPeer {
     bool autoAcceptTransfers = false;
     qint64 addedAt = 0;
     qint64 lastSeen = 0;
+    QString customAlias;
+
+    QString effectiveName() const {
+        const QString alias = customAlias.trimmed();
+        return alias.isEmpty() ? displayName : alias;
+    }
 };
 
 struct HistoryEntry {
     QString transferId;
     QString direction; // send | receive
+    QString transport = QStringLiteral("nearby"); // nearby | remote
+    QString routeMode = QStringLiteral("Direct TLS 1.3"); // Direct TLS 1.3 | Direct P2P | Encrypted Relay
     QString peerId;
     QString peerName;
     QString fileSummary;
@@ -70,8 +78,11 @@ struct HistoryEntry {
     qint64 totalBytes = 0;
     qint64 transferredBytes = 0;
     QString status; // completed | failed | cancelled | rejected
+    bool verified = false;
+    bool isTextNote = false;
     QString sha256;
     QString destPath;
+    QStringList sourcePaths;
     QString errorMessage;
     qint64 createdAt = 0;
     qint64 finishedAt = 0;
@@ -105,14 +116,17 @@ public:
     bool isTrusted(const QString& deviceId, const QString& fingerprint) const;
     bool findTrustedById(const QString& deviceId, TrustedPeer* out) const;
     bool upsertTrustedPeer(const TrustedPeer& peer);
+    bool renameTrustedPeer(const QString& deviceId, const QString& customAlias);
     bool revokeTrustedPeer(const QString& deviceId);
 
     // Transfer history
     QList<HistoryEntry> listHistory(int limit = 100) const;
+    bool findHistoryById(const QString& transferId, HistoryEntry* out) const;
     bool recordHistory(const HistoryEntry& entry);
     bool removeHistoryEntry(const QString& transferId);
     bool clearHistory();
     void pruneOldHistory();
+    void cleanupStaleTempFiles(int maxAgeHours = 24);
 
     // Autostart XDG entry helper (opt-in)
     bool syncAutoStart(bool enable);

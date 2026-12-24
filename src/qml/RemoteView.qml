@@ -19,7 +19,9 @@ Item {
     readonly property var rs: App.remoteState
     readonly property string rState: rs.state || "idle"
     readonly property bool rActive: Boolean(rs.active)
+    readonly property bool rPaused: Boolean(rs.paused)
     readonly property bool zendropOn: App.settings.zendropEnabled !== false
+    property bool confirmRemoteReplace: false
 
     function formatCountdown(sec) {
         const s = Math.max(0, Math.floor(sec || 0))
@@ -233,6 +235,8 @@ Item {
                                 color: theme.textPrimary
                             }
                             Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
                                 text: App.selectedFiles.length > 0
                                       ? (App.selectedFiles.length + (App.selectedFiles.length === 1 ? " item" : " items") + " · " + App.formatBytes(App.selectedTotalBytes))
                                       : "Drop files or folders to share"
@@ -242,9 +246,27 @@ Item {
                         }
 
                         Button {
+                            visible: App.selectedFiles.length > 0 && !root.rActive
+                            text: "Clear"
+                            leftPadding: 10
+                            rightPadding: 10
+                            implicitHeight: 28
+                            onClicked: App.clearSelectedFiles()
+                            background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
+                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        }
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Button {
                             enabled: !root.rActive
                             text: "+ Files"
-                            implicitHeight: 30
+                            leftPadding: 11
+                            rightPadding: 11
+                            implicitHeight: 28
                             onClicked: remoteFilePicker.open()
                             background: Rectangle { radius: theme.radiusSm; color: parent.hovered ? theme.accentSoft : theme.surfaceElevated; border.width: 1; border.color: theme.border }
                             contentItem: Text { text: parent.text; font.pixelSize: 12; color: parent.enabled ? theme.textPrimary : theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
@@ -253,19 +275,23 @@ Item {
                         Button {
                             enabled: !root.rActive
                             text: "+ Folder"
-                            implicitHeight: 30
+                            leftPadding: 11
+                            rightPadding: 11
+                            implicitHeight: 28
                             onClicked: remoteFolderPicker.open()
                             background: Rectangle { radius: theme.radiusSm; color: parent.hovered ? theme.accentSoft : theme.surfaceElevated; border.width: 1; border.color: theme.border }
                             contentItem: Text { text: parent.text; font.pixelSize: 12; color: parent.enabled ? theme.textPrimary : theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         }
 
                         Button {
-                            visible: App.selectedFiles.length > 0 && !root.rActive
-                            text: "Clear"
-                            implicitHeight: 30
-                            onClicked: App.clearSelectedFiles()
-                            background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
-                            contentItem: Text { text: parent.text; font.pixelSize: 12; color: theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            enabled: !root.rActive
+                            text: "+ Clipboard"
+                            leftPadding: 11
+                            rightPadding: 11
+                            implicitHeight: 28
+                            onClicked: App.stageClipboardText()
+                            background: Rectangle { radius: theme.radiusSm; color: parent.hovered ? theme.accentSoft : theme.surfaceElevated; border.width: 1; border.color: theme.border }
+                            contentItem: Text { text: parent.text; font.pixelSize: 12; color: parent.enabled ? theme.textPrimary : theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         }
                     }
 
@@ -648,6 +674,16 @@ Item {
                             spacing: 10
 
                             Button {
+                                visible: root.rState === "transferring"
+                                Layout.fillWidth: true
+                                implicitHeight: 38
+                                text: root.rPaused ? "Resume" : "Pause"
+                                onClicked: root.rPaused ? App.resumeTransfer(root.rs.sessionId) : App.pauseTransfer(root.rs.sessionId)
+                                background: Rectangle { radius: theme.radiusSm; color: root.rPaused ? theme.accentSoft : theme.surfaceElevated; border.width: 1; border.color: root.rPaused ? theme.accentBorder : theme.border }
+                                contentItem: Text { text: parent.text; font.pixelSize: 12; font.weight: root.rPaused ? Font.DemiBold : Font.Medium; color: root.rPaused ? theme.accent : theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            }
+
+                            Button {
                                 visible: root.rActive
                                 Layout.fillWidth: true
                                 implicitHeight: 38
@@ -841,6 +877,41 @@ Item {
                                 Layout.fillWidth: true
                             }
 
+                            CheckBox {
+                                visible: root.rState === "peer_authenticated_pending" &&
+                                         (App.settings.conflictPolicy || "keep_both") === "replace" &&
+                                         Boolean(root.rs.offerHasConflict)
+                                checked: root.confirmRemoteReplace
+                                onToggled: root.confirmRemoteReplace = checked
+                                text: "Confirm Replace: overwrite existing file(s) in Receive folder"
+                                padding: 0
+                                spacing: 8
+                                indicator: Rectangle {
+                                    implicitWidth: 16
+                                    implicitHeight: 16
+                                    radius: 4
+                                    y: (parent.height - height) / 2
+                                    color: parent.checked ? theme.warning : "transparent"
+                                    border.width: 1.5
+                                    border.color: parent.checked ? theme.warning : theme.borderStrong
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: parent.parent.checked
+                                        text: "✓"
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        color: theme.onAccent
+                                    }
+                                }
+                                contentItem: Text {
+                                    text: parent.text
+                                    leftPadding: parent.indicator.width + 10
+                                    font.pixelSize: 12
+                                    color: theme.warning
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+
                             // Inline Accept / Decline controls (synced identically with the Top-Center Dropdown Panel!)
                             RowLayout {
                                 visible: root.rState === "peer_authenticated_pending"
@@ -858,10 +929,14 @@ Item {
                                 Button {
                                     Layout.fillWidth: true
                                     implicitHeight: 35
+                                    enabled: !((App.settings.conflictPolicy || "keep_both") === "replace" && Boolean(root.rs.offerHasConflict) && !root.confirmRemoteReplace)
                                     text: "Accept transfer"
-                                    onClicked: App.acceptIncomingRequest(root.rs.sessionId, false)
-                                    background: Rectangle { radius: theme.radiusSm; color: theme.accent }
-                                    contentItem: Text { text: parent.text; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.onAccent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    onClicked: {
+                                        root.confirmRemoteReplace = false
+                                        App.acceptIncomingRequest(root.rs.sessionId, false)
+                                    }
+                                    background: Rectangle { radius: theme.radiusSm; color: parent.enabled ? theme.accent : theme.surfaceElevated }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 12; font.weight: Font.DemiBold; color: parent.enabled ? theme.onAccent : theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                 }
                             }
 
@@ -906,6 +981,16 @@ Item {
                                 visible: root.rState !== "peer_authenticated_pending"
                                 Layout.fillWidth: true
                                 spacing: 10
+
+                                Button {
+                                    visible: root.rState === "transferring"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 34
+                                    text: root.rPaused ? "Resume" : "Pause"
+                                    onClicked: root.rPaused ? App.resumeTransfer(root.rs.sessionId) : App.pauseTransfer(root.rs.sessionId)
+                                    background: Rectangle { radius: theme.radiusSm; color: root.rPaused ? theme.accentSoft : theme.surface; border.width: 1; border.color: root.rPaused ? theme.accentBorder : theme.border }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 12; font.weight: root.rPaused ? Font.DemiBold : Font.Medium; color: root.rPaused ? theme.accent : theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
 
                                 Button {
                                     visible: root.rActive

@@ -12,6 +12,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
@@ -45,6 +46,7 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList trustedPeers READ trustedPeersList NOTIFY trustedChanged)
     Q_PROPERTY(QVariantList selectedFiles READ selectedFilesList NOTIFY selectionChanged)
     Q_PROPERTY(qint64 selectedTotalBytes READ selectedTotalBytes NOTIFY selectionChanged)
+    Q_PROPERTY(QStringList selectedRecipients READ selectedRecipients NOTIFY recipientsChanged)
     Q_PROPERTY(QString bannerMessage READ bannerMessage NOTIFY bannerChanged)
     Q_PROPERTY(bool bannerIsError READ bannerIsError NOTIFY bannerChanged)
     Q_PROPERTY(bool thunarInstalled READ thunarInstalled NOTIFY settingsChanged)
@@ -62,7 +64,7 @@ public:
                   const RuntimeEnvironment& env,
                   QObject* parent = nullptr);
 
-    QString version() const { return QStringLiteral("1.0.0"); }
+    QString version() const { return QStringLiteral("1.1.0"); }
     QString deviceId() const { return m_identity->deviceId(); }
     QString shortFingerprint() const { return m_identity->shortFingerprint(); }
     QString localAddress() const;
@@ -82,6 +84,7 @@ public:
     QVariantList trustedPeersList() const;
     QVariantList selectedFilesList() const;
     qint64 selectedTotalBytes() const { return m_selectedTotalBytes; }
+    QStringList selectedRecipients() const { return m_selectedRecipientIds; }
     QString bannerMessage() const { return m_bannerMessage; }
     bool bannerIsError() const { return m_bannerIsError; }
     bool thunarInstalled() const;
@@ -103,6 +106,7 @@ public:
     void applyRuntimeNetworkPolicy();
     void preloadSharedPaths(const QStringList& paths);
     QJsonObject liveStatusJson() const;
+    QJsonArray liveTransfersJson() const;
 
     Q_INVOKABLE void completeOnboarding(const QString& deviceName,
                                         const QString& avatarId,
@@ -121,14 +125,26 @@ public:
 
     Q_INVOKABLE void addLocalUrls(const QVariantList& urls);
     Q_INVOKABLE void addLocalPaths(const QStringList& paths);
+    Q_INVOKABLE bool stageTextNote(const QString& text);
+    Q_INVOKABLE bool stageClipboardText();
+    Q_INVOKABLE bool copyTextFileContent(const QString& path);
     Q_INVOKABLE void removeSelectedFile(int index);
     Q_INVOKABLE void clearSelectedFiles();
+    Q_INVOKABLE void toggleRecipientSelection(const QString& deviceId);
+    Q_INVOKABLE void clearRecipientSelection();
     Q_INVOKABLE void sendSelectedFiles();
+    Q_INVOKABLE void sendToSelectedRecipients();
     Q_INVOKABLE void requestFilesFromPeer(const QString& note);
     Q_INVOKABLE void acceptTransferOffer(const QString& transferId, const QString& conflictPolicy);
     Q_INVOKABLE void declineTransferOffer(const QString& transferId);
+    Q_INVOKABLE bool pauseTransfer(const QString& transferId);
+    Q_INVOKABLE bool resumeTransfer(const QString& transferId);
     Q_INVOKABLE void cancelTransfer(const QString& transferId);
+    Q_INVOKABLE void retryTransfer(const QString& transferId);
+    Q_INVOKABLE bool promoteQueuedTransfer(const QString& transferId);
+    Q_INVOKABLE void clearFinishedTransfers();
 
+    Q_INVOKABLE bool renameTrustedPeer(const QString& deviceId, const QString& customAlias);
     Q_INVOKABLE void revokeTrustedPeer(const QString& deviceId);
     Q_INVOKABLE void setTrustedAutoAccept(const QString& deviceId, bool autoAccept);
     Q_INVOKABLE void removeHistoryItem(const QString& transferId);
@@ -165,10 +181,14 @@ signals:
     void historyChanged();
     void trustedChanged();
     void selectionChanged();
+    void recipientsChanged();
     void bannerChanged();
     void remoteChanged();
     void requestShowWindow();
     void navigateToTab(int tabIndex);
+
+private slots:
+    void onPrepareForSleep(bool sleeping);
 
 private:
     WormholeEngine* ensureWormholeEngine();
@@ -208,8 +228,12 @@ private:
     bool m_hasPendingOffer = false;
 
     QStringList m_selectedPaths;
+    QSet<QString> m_stagedTextNotePaths;
     QVariantList m_selectedMeta;
     qint64 m_selectedTotalBytes = 0;
+    QStringList m_selectedRecipientIds;
+    QHash<QString, QStringList> m_multiSendSessionPaths;
+    QHash<QString, bool> m_multiSendSessionIsText;
 
     QString m_bannerMessage;
     bool m_bannerIsError = false;

@@ -2,14 +2,32 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QSet>
 #include <QStandardPaths>
 #include <sys/stat.h>
 
 namespace zendrop {
 
 namespace {
-constexpr int kCurrentDbVersion = 1;
+constexpr int kCurrentDbVersion = 2;
+
+QSet<QString> tableColumns(sqlite3* db, const char* tableName) {
+    QSet<QString> cols;
+    sqlite3_stmt* st = nullptr;
+    const QByteArray sql = QByteArray("PRAGMA table_info(") + tableName + ");";
+    if (sqlite3_prepare_v2(db, sql.constData(), -1, &st, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const char* cname = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
+            if (cname)
+                cols.insert(QString::fromUtf8(cname));
+        }
+        sqlite3_finalize(st);
+    }
+    return cols;
+}
 }
 
 ConfigStore::~ConfigStore() {
@@ -57,6 +75,7 @@ bool ConfigStore::init(const QString& customBaseDir, QString* errorOut) {
     if (!openDatabase(errorOut))
         return false;
     pruneOldHistory();
+    cleanupStaleTempFiles(24);
     return true;
 }
 
@@ -268,12 +287,13 @@ bool ConfigStore::migrateDatabase(QString* errorOut) {
         sqlite3_finalize(st);
     }
 
-    if (version < kCurrentDbVersion) {
+    if (version < 1) {
         const char* ddl = R"SQL(
             CREATE TABLE IF NOT EXISTS trusted_peers (
                 device_id TEXT PRIMARY KEY,
                 fingerprint TEXT NOT NULL,
                 display_name TEXT NOT NULL,
+                custom_alias TEXT NOT NULL DEFAULT '',
                 avatar_id TEXT NOT NULL DEFAULT 'wave',
                 auto_accept INTEGER NOT NULL DEFAULT 0,
                 added_at INTEGER NOT NULL,
@@ -282,6 +302,8 @@ bool ConfigStore::migrateDatabase(QString* errorOut) {
             CREATE TABLE IF NOT EXISTS transfer_history (
                 transfer_id TEXT PRIMARY KEY,
                 direction TEXT NOT NULL,
+                transport TEXT NOT NULL DEFAULT 'nearby',
+                route_mode TEXT NOT NULL DEFAULT 'Direct TLS 1.3',
                 peer_id TEXT NOT NULL,
                 peer_name TEXT NOT NULL,
                 file_summary TEXT NOT NULL,
@@ -289,14 +311,17 @@ bool ConfigStore::migrateDatabase(QString* errorOut) {
                 total_bytes INTEGER NOT NULL DEFAULT 0,
                 transferred_bytes INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL,
+                verified INTEGER NOT NULL DEFAULT 0,
+                is_text_note INTEGER NOT NULL DEFAULT 0,
                 sha256 TEXT NOT NULL DEFAULT '',
                 dest_path TEXT NOT NULL DEFAULT '',
+                source_paths_json TEXT NOT NULL DEFAULT '[]',
                 error_message TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 finished_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_history_created ON transfer_history(created_at DESC);
-            PRAGMA user_version = 1;
+            PRAGMA user_version = 2;
         )SQL";
         char* errmsg = nullptr;
         if (sqlite3_exec(m_db, ddl, nullptr, nullptr, &errmsg) != SQLITE_OK) {
@@ -304,6 +329,32 @@ bool ConfigStore::migrateDatabase(QString* errorOut) {
             sqlite3_free(errmsg);
             return false;
         }
+        return true;
+    }
+
+    if (version < kCurrentDbVersion) {
+        const QSet<QString> tpCols = tableColumns(m_db, "trusted_peers");
+        if (!tpCols.contains(QStringLiteral("custom_alias"))) {
+            sqlite3_exec(m_db, "ALTER TABLE trusted_peers ADD COLUMN custom_alias TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+        }
+        const QSet<QString> thCols = tableColumns(m_db, "transfer_history");
+        if (!thCols.contains(QStringLiteral("transport"))) {
+            sqlite3_exec(m_db, "ALTER TABLE transfer_history ADD COLUMN transport TEXT NOT NULL DEFAULT 'nearby';", nullptr, nullptr, nullptr);
+        }
+        if (!thCols.contains(QStringLiteral("route_mode"))) {
+            sqlite3_exec(m_db, "ALTER TABLE transfer_history ADD COLUMN route_mode TEXT NOT NULL DEFAULT 'Direct TLS 1.3';", nullptr, nullptr, nullptr);
+        }
+        if (!thCols.contains(QStringLiteral("verified"))) {
+            sqlite3_exec(m_db, "ALTER TABLE transfer_history ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+            sqlite3_exec(m_db, "UPDATE transfer_history SET verified = CASE WHEN status = 'completed' AND length(sha256) = 64 THEN 1 ELSE 0 END;", nullptr, nullptr, nullptr);
+        }
+        if (!thCols.contains(QStringLiteral("is_text_note"))) {
+            sqlite3_exec(m_db, "ALTER TABLE transfer_history ADD COLUMN is_text_note INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+        }
+        if (!thCols.contains(QStringLiteral("source_paths_json"))) {
+            sqlite3_exec(m_db, "ALTER TABLE transfer_history ADD COLUMN source_paths_json TEXT NOT NULL DEFAULT '[]';", nullptr, nullptr, nullptr);
+        }
+        sqlite3_exec(m_db, "PRAGMA user_version = 2;", nullptr, nullptr, nullptr);
     }
     return true;
 }
@@ -312,17 +363,19 @@ QList<TrustedPeer> ConfigStore::listTrustedPeers() const {
     QList<TrustedPeer> out;
     if (!m_db) return out;
     sqlite3_stmt* st = nullptr;
-    const char* sql = "SELECT device_id, fingerprint, display_name, avatar_id, auto_accept, added_at, last_seen FROM trusted_peers ORDER BY last_seen DESC;";
+    const char* sql = "SELECT device_id, fingerprint, display_name, custom_alias, avatar_id, auto_accept, added_at, last_seen FROM trusted_peers ORDER BY last_seen DESC;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             TrustedPeer p;
             p.deviceId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 0)));
             p.fingerprint = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 1)));
             p.displayName = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 2)));
-            p.avatarId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 3)));
-            p.autoAcceptTransfers = sqlite3_column_int(st, 4) != 0;
-            p.addedAt = sqlite3_column_int64(st, 5);
-            p.lastSeen = sqlite3_column_int64(st, 6);
+            const char* aliasPtr = reinterpret_cast<const char*>(sqlite3_column_text(st, 3));
+            p.customAlias = aliasPtr ? QString::fromUtf8(aliasPtr) : QString();
+            p.avatarId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 4)));
+            p.autoAcceptTransfers = sqlite3_column_int(st, 5) != 0;
+            p.addedAt = sqlite3_column_int64(st, 6);
+            p.lastSeen = sqlite3_column_int64(st, 7);
             out.append(p);
         }
         sqlite3_finalize(st);
@@ -333,7 +386,7 @@ QList<TrustedPeer> ConfigStore::listTrustedPeers() const {
 bool ConfigStore::findTrustedById(const QString& deviceId, TrustedPeer* out) const {
     if (!m_db || deviceId.isEmpty()) return false;
     sqlite3_stmt* st = nullptr;
-    const char* sql = "SELECT device_id, fingerprint, display_name, avatar_id, auto_accept, added_at, last_seen FROM trusted_peers WHERE device_id = ?;";
+    const char* sql = "SELECT device_id, fingerprint, display_name, custom_alias, avatar_id, auto_accept, added_at, last_seen FROM trusted_peers WHERE device_id = ?;";
     bool found = false;
     if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) == SQLITE_OK) {
         const QByteArray idUtf = deviceId.toUtf8();
@@ -344,10 +397,12 @@ bool ConfigStore::findTrustedById(const QString& deviceId, TrustedPeer* out) con
                 out->deviceId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 0)));
                 out->fingerprint = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 1)));
                 out->displayName = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 2)));
-                out->avatarId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 3)));
-                out->autoAcceptTransfers = sqlite3_column_int(st, 4) != 0;
-                out->addedAt = sqlite3_column_int64(st, 5);
-                out->lastSeen = sqlite3_column_int64(st, 6);
+                const char* aliasPtr = reinterpret_cast<const char*>(sqlite3_column_text(st, 3));
+                out->customAlias = aliasPtr ? QString::fromUtf8(aliasPtr) : QString();
+                out->avatarId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 4)));
+                out->autoAcceptTransfers = sqlite3_column_int(st, 5) != 0;
+                out->addedAt = sqlite3_column_int64(st, 6);
+                out->lastSeen = sqlite3_column_int64(st, 7);
             }
         }
         sqlite3_finalize(st);
@@ -368,10 +423,11 @@ bool ConfigStore::upsertTrustedPeer(const TrustedPeer& peer) {
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     sqlite3_stmt* st = nullptr;
     const char* sql = R"SQL(
-        INSERT INTO trusted_peers(device_id, fingerprint, display_name, avatar_id, auto_accept, added_at, last_seen)
-        VALUES(?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO trusted_peers(device_id, fingerprint, display_name, custom_alias, avatar_id, auto_accept, added_at, last_seen)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(device_id) DO UPDATE SET
             display_name = excluded.display_name,
+            custom_alias = CASE WHEN excluded.custom_alias != '' THEN excluded.custom_alias ELSE trusted_peers.custom_alias END,
             avatar_id = excluded.avatar_id,
             auto_accept = excluded.auto_accept,
             last_seen = excluded.last_seen
@@ -382,11 +438,35 @@ bool ConfigStore::upsertTrustedPeer(const TrustedPeer& peer) {
         return false;
     sqlite3_bind_text(st, 1, peer.deviceId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 2, peer.fingerprint.toLower().toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 3, peer.displayName.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 4, peer.avatarId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(st, 5, peer.autoAcceptTransfers ? 1 : 0);
-    sqlite3_bind_int64(st, 6, peer.addedAt > 0 ? peer.addedAt : now);
-    sqlite3_bind_int64(st, 7, peer.lastSeen > 0 ? peer.lastSeen : now);
+    sqlite3_bind_text(st, 3, peer.displayName.trimmed().left(48).toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, peer.customAlias.trimmed().left(48).toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, peer.avatarId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 6, peer.autoAcceptTransfers ? 1 : 0);
+    sqlite3_bind_int64(st, 7, peer.addedAt > 0 ? peer.addedAt : now);
+    sqlite3_bind_int64(st, 8, peer.lastSeen > 0 ? peer.lastSeen : now);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    const int changed = sqlite3_changes(m_db);
+    sqlite3_finalize(st);
+    return ok && changed > 0;
+}
+
+bool ConfigStore::renameTrustedPeer(const QString& deviceId, const QString& customAlias) {
+    if (!m_db || deviceId.isEmpty())
+        return false;
+    QString cleanAlias = customAlias.trimmed().left(48);
+    for (QChar& c : cleanAlias) {
+        if (c.unicode() < 0x20 || c.unicode() == 0x7F)
+            c = QLatin1Char(' ');
+    }
+    cleanAlias = cleanAlias.trimmed();
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(m_db, "UPDATE trusted_peers SET custom_alias = ? WHERE device_id = ?;", -1, &st, nullptr) != SQLITE_OK)
+        return false;
+    const QByteArray aliasUtf = cleanAlias.toUtf8();
+    const QByteArray idUtf = deviceId.toUtf8();
+    sqlite3_bind_text(st, 1, aliasUtf.constData(), aliasUtf.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, idUtf.constData(), idUtf.size(), SQLITE_TRANSIENT);
     const bool ok = sqlite3_step(st) == SQLITE_DONE;
     const int changed = sqlite3_changes(m_db);
     sqlite3_finalize(st);
@@ -405,69 +485,156 @@ bool ConfigStore::revokeTrustedPeer(const QString& deviceId) {
     return ok && changes > 0;
 }
 
+namespace {
+HistoryEntry readHistoryRow(sqlite3_stmt* st) {
+    HistoryEntry h;
+    auto colStr = [st](int col) {
+        const char* p = reinterpret_cast<const char*>(sqlite3_column_text(st, col));
+        return p ? QString::fromUtf8(p) : QString();
+    };
+    h.transferId = colStr(0);
+    h.direction = colStr(1);
+    h.transport = colStr(2);
+    if (h.transport.isEmpty())
+        h.transport = (colStr(4) == QLatin1String("wormhole")) ? QStringLiteral("remote") : QStringLiteral("nearby");
+    h.routeMode = colStr(3);
+    if (h.routeMode.isEmpty())
+        h.routeMode = (h.transport == QLatin1String("remote")) ? QStringLiteral("Encrypted Relay") : QStringLiteral("Direct TLS 1.3");
+    h.peerId = colStr(4);
+    h.peerName = colStr(5);
+    h.fileSummary = colStr(6);
+    h.fileCount = sqlite3_column_int(st, 7);
+    h.totalBytes = sqlite3_column_int64(st, 8);
+    h.transferredBytes = sqlite3_column_int64(st, 9);
+    h.status = colStr(10);
+    h.verified = sqlite3_column_int(st, 11) != 0;
+    h.isTextNote = sqlite3_column_int(st, 12) != 0;
+    h.sha256 = colStr(13);
+    h.destPath = colStr(14);
+    const QByteArray srcJson = colStr(15).toUtf8();
+    if (!srcJson.isEmpty()) {
+        const QJsonDocument doc = QJsonDocument::fromJson(srcJson);
+        if (doc.isArray()) {
+            for (const QJsonValue& v : doc.array()) {
+                if (!v.toString().isEmpty())
+                    h.sourcePaths.append(v.toString());
+            }
+        }
+    }
+    h.errorMessage = colStr(16);
+    h.createdAt = sqlite3_column_int64(st, 17);
+    h.finishedAt = sqlite3_column_int64(st, 18);
+    return h;
+}
+} // namespace
+
 QList<HistoryEntry> ConfigStore::listHistory(int limit) const {
     QList<HistoryEntry> out;
     if (!m_db) return out;
     sqlite3_stmt* st = nullptr;
     const char* sql =
-        "SELECT transfer_id, direction, peer_id, peer_name, file_summary, file_count, total_bytes, "
-        "transferred_bytes, status, sha256, dest_path, error_message, created_at, finished_at "
+        "SELECT transfer_id, direction, transport, route_mode, peer_id, peer_name, file_summary, file_count, total_bytes, "
+        "transferred_bytes, status, verified, is_text_note, sha256, dest_path, source_paths_json, error_message, created_at, finished_at "
         "FROM transfer_history ORDER BY created_at DESC LIMIT ?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) == SQLITE_OK) {
         sqlite3_bind_int(st, 1, qBound(1, limit, 500));
         while (sqlite3_step(st) == SQLITE_ROW) {
-            HistoryEntry h;
-            h.transferId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 0)));
-            h.direction = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 1)));
-            h.peerId = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 2)));
-            h.peerName = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 3)));
-            h.fileSummary = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 4)));
-            h.fileCount = sqlite3_column_int(st, 5);
-            h.totalBytes = sqlite3_column_int64(st, 6);
-            h.transferredBytes = sqlite3_column_int64(st, 7);
-            h.status = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 8)));
-            h.sha256 = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 9)));
-            h.destPath = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 10)));
-            h.errorMessage = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st, 11)));
-            h.createdAt = sqlite3_column_int64(st, 12);
-            h.finishedAt = sqlite3_column_int64(st, 13);
-            out.append(h);
+            out.append(readHistoryRow(st));
         }
         sqlite3_finalize(st);
     }
     return out;
 }
 
+bool ConfigStore::findHistoryById(const QString& transferId, HistoryEntry* out) const {
+    if (!m_db || transferId.isEmpty()) return false;
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "SELECT transfer_id, direction, transport, route_mode, peer_id, peer_name, file_summary, file_count, total_bytes, "
+        "transferred_bytes, status, verified, is_text_note, sha256, dest_path, source_paths_json, error_message, created_at, finished_at "
+        "FROM transfer_history WHERE transfer_id = ?;";
+    bool found = false;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) == SQLITE_OK) {
+        const QByteArray idUtf = transferId.toUtf8();
+        sqlite3_bind_text(st, 1, idUtf.constData(), idUtf.size(), SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            found = true;
+            if (out) *out = readHistoryRow(st);
+        }
+        sqlite3_finalize(st);
+    }
+    return found;
+}
+
 bool ConfigStore::recordHistory(const HistoryEntry& e) {
     if (!m_db || e.transferId.isEmpty()) return false;
+    QJsonArray srcArr;
+    for (const QString& sp : e.sourcePaths) {
+        if (!sp.isEmpty())
+            srcArr.append(sp);
+    }
+    const QByteArray srcJson = QJsonDocument(srcArr).toJson(QJsonDocument::Compact);
+
     sqlite3_stmt* st = nullptr;
     const char* sql = R"SQL(
         INSERT OR REPLACE INTO transfer_history(
-            transfer_id, direction, peer_id, peer_name, file_summary, file_count,
-            total_bytes, transferred_bytes, status, sha256, dest_path, error_message,
-            created_at, finished_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?);
+            transfer_id, direction, transport, route_mode, peer_id, peer_name, file_summary, file_count,
+            total_bytes, transferred_bytes, status, verified, is_text_note, sha256, dest_path,
+            source_paths_json, error_message, created_at, finished_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);
     )SQL";
     if (sqlite3_prepare_v2(m_db, sql, -1, &st, nullptr) != SQLITE_OK)
         return false;
+    const QString normTransport = e.transport.isEmpty() ? QStringLiteral("nearby") : e.transport;
+    const QString normRoute = e.routeMode.isEmpty()
+        ? (normTransport == QLatin1String("remote") ? QStringLiteral("Encrypted Relay") : QStringLiteral("Direct TLS 1.3"))
+        : e.routeMode;
+
     sqlite3_bind_text(st, 1, e.transferId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 2, e.direction.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 3, e.peerId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 4, e.peerName.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 5, e.fileSummary.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(st, 6, e.fileCount);
-    sqlite3_bind_int64(st, 7, e.totalBytes);
-    sqlite3_bind_int64(st, 8, e.transferredBytes);
-    sqlite3_bind_text(st, 9, e.status.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 10, e.sha256.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 11, e.destPath.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 12, e.errorMessage.toUtf8().constData(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(st, 13, e.createdAt);
-    sqlite3_bind_int64(st, 14, e.finishedAt);
+    sqlite3_bind_text(st, 3, normTransport.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, normRoute.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, e.peerId.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, e.peerName.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, e.fileSummary.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 8, e.fileCount);
+    sqlite3_bind_int64(st, 9, e.totalBytes);
+    sqlite3_bind_int64(st, 10, e.transferredBytes);
+    sqlite3_bind_text(st, 11, e.status.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 12, e.verified ? 1 : 0);
+    sqlite3_bind_int(st, 13, e.isTextNote ? 1 : 0);
+    sqlite3_bind_text(st, 14, e.sha256.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 15, e.destPath.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 16, srcJson.constData(), srcJson.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 17, e.errorMessage.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 18, e.createdAt);
+    sqlite3_bind_int64(st, 19, e.finishedAt);
     const bool ok = sqlite3_step(st) == SQLITE_DONE;
     const int changed = sqlite3_changes(m_db);
     sqlite3_finalize(st);
     return ok && changed > 0;
+}
+
+void ConfigStore::cleanupStaleTempFiles(int maxAgeHours) {
+    const qint64 cutoffSec = QDateTime::currentSecsSinceEpoch() - static_cast<qint64>(qMax(1, maxAgeHours)) * 3600;
+    const QStringList tempDirs{
+        m_settings.receiveDir + QStringLiteral("/.zendrop-tmp"),
+        m_cacheDir + QStringLiteral("/staged-notes"),
+        m_cacheDir
+    };
+    for (const QString& dpath : tempDirs) {
+        QDir dir(dpath);
+        if (!dir.exists()) continue;
+        for (const QFileInfo& fi : dir.entryInfoList(QDir::Files | QDir::NoSymLinks)) {
+            const QString fn = fi.fileName();
+            const bool isTemp = fn.endsWith(QLatin1String(".part")) ||
+                                fn.startsWith(QLatin1String("remote-bundle-")) ||
+                                (dpath.endsWith(QLatin1String("/staged-notes")) && fn.endsWith(QLatin1String(".txt")));
+            if (isTemp && fi.lastModified().toSecsSinceEpoch() < cutoffSec) {
+                QFile::remove(fi.absoluteFilePath());
+            }
+        }
+    }
 }
 
 bool ConfigStore::removeHistoryEntry(const QString& transferId) {

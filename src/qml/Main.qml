@@ -15,6 +15,7 @@ ApplicationWindow {
     property int currentTab: 0
     property string initialRemoteSubmode: "send"
     property string selectedConflictPolicy: App.settings.conflictPolicy || "keep_both"
+    property bool confirmReplaceOverwrite: false
     readonly property bool zendropOn: App.settings.zendropEnabled !== false
     property bool shuttingDown: false
 
@@ -37,6 +38,10 @@ ApplicationWindow {
             win.show()
             win.raise()
             win.requestActivate()
+        }
+        function onPendingOfferChanged() {
+            win.selectedConflictPolicy = App.settings.conflictPolicy || "keep_both"
+            win.confirmReplaceOverwrite = false
         }
     }
 
@@ -595,10 +600,47 @@ ApplicationWindow {
                         readonly property bool active: win.selectedConflictPolicy === modelData.id
                         text: modelData.label
                         implicitHeight: 28
-                        onClicked: win.selectedConflictPolicy = modelData.id
+                        onClicked: {
+                            win.selectedConflictPolicy = modelData.id
+                            if (modelData.id !== "replace")
+                                win.confirmReplaceOverwrite = false
+                        }
                         background: Rectangle { radius: 6; color: active ? theme.accentSoft : theme.surfaceElevated; border.width: 1; border.color: active ? theme.accent : theme.border }
                         contentItem: Text { text: parent.text; font.pixelSize: 11; color: active ? theme.accent : theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     }
+                }
+            }
+
+            CheckBox {
+                visible: win.selectedConflictPolicy === "replace" && Boolean(App.pendingTransferOffer.hasConflict)
+                checked: win.confirmReplaceOverwrite
+                onToggled: win.confirmReplaceOverwrite = checked
+                text: "Confirm Replace: overwrite existing file(s) in Receive folder"
+                padding: 0
+                spacing: 8
+                indicator: Rectangle {
+                    implicitWidth: 16
+                    implicitHeight: 16
+                    radius: 4
+                    y: (parent.height - height) / 2
+                    color: parent.checked ? theme.warning : "transparent"
+                    border.width: 1.5
+                    border.color: parent.checked ? theme.warning : theme.borderStrong
+                    Text {
+                        anchors.centerIn: parent
+                        visible: parent.parent.checked
+                        text: "✓"
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: theme.onAccent
+                    }
+                }
+                contentItem: Text {
+                    text: parent.text
+                    leftPadding: parent.indicator.width + 10
+                    font.pixelSize: 12
+                    color: theme.warning
+                    verticalAlignment: Text.AlignVCenter
                 }
             }
 
@@ -616,13 +658,14 @@ ApplicationWindow {
                 Button {
                     Layout.fillWidth: true
                     implicitHeight: 36
+                    enabled: !(win.selectedConflictPolicy === "replace" && Boolean(App.pendingTransferOffer.hasConflict) && !win.confirmReplaceOverwrite)
                     text: "Save Files"
                     onClicked: {
                         App.acceptTransferOffer(App.pendingTransferOffer.transferId, win.selectedConflictPolicy)
                         win.currentTab = 2
                     }
-                    background: Rectangle { radius: theme.radiusSm; color: theme.accent }
-                    contentItem: Text { text: parent.text; font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.onAccent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: theme.radiusSm; color: parent.enabled ? theme.accent : theme.surfaceElevated }
+                    contentItem: Text { text: parent.text; font.pixelSize: 13; font.weight: Font.DemiBold; color: parent.enabled ? theme.onAccent : theme.textMuted; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
             }
         }

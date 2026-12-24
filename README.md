@@ -25,18 +25,19 @@
   - SPKI SHA-256 identity pinning with anti-TOFU-overwrite protection and explicit trust revocation.
   - RFC 8446 TLS 1.3 exporter-bound 6-digit Short Authentication String (SAS) verification code.
   - Replay protection, per-IP request rate limiting, 45-second expiring requests, strict canonical destination containment, symlink-chain rejection, and live streaming SHA-256 integrity verification.
-- **High-Throughput Streaming Engine:** 64 KiB bounded chunk streaming (`314.5 MiB/s` measured loopback encrypted transfer with `<0.2 MiB` memory overhead on a 128 MiB payload), verified partial-hash resume, bidirectional transfers, simultaneous transfer multiplexing, and explicit conflict handling (`keep_both`, `skip`, `replace`).
-- **Native Desktop & CLI Integration:** Single native binary providing GUI, full CLI (`discover`, `send`, `receive`, `status`, `history`, `trust`, `settings`), XDG `.desktop` launcher, optional system tray background receiving, and reversible Thunar right-click `"Send Nearby with ZenDrop"` action.
+- **High-Throughput Streaming & Transfer Management Engine:** 64 KiB bounded chunk streaming (`265–363 MiB/s` measured NVMe encrypted streaming across `100 MiB`–`5 GiB` single-file payloads with constant `~35.5 MiB` `O(1)` sender `VmHWM` and `964.5 files/s` across `3,200+` small files + nested empty subdirectories), `maxConcurrentTransfers` (`1..4`) outgoing transfer queue, live `Pause` / `Resume` / `Cancel` / `Retry`, verified `.part` prefix-SHA256 reconnect resume (strictly pinned to `peerDeviceId` + 64-hex SPKI `peerFingerprint`), explicit text & one-shot clipboard sharing (never monitoring clipboard), multi-recipient fan-out, and safe conflict handling (`keep_both`, `skip`, and explicit-confirmation `replace`).
+- **Event-Driven Connection Reliability:** Zero-polling Linux `NETLINK_ROUTE` (`AF_NETLINK`) interface change detection for automatic multicast/Avahi re-bind across Wi-Fi/Ethernet switches, `org.freedesktop.login1.Manager` `PrepareForSleep` D-Bus sleep/resume recovery, bounded `12 s` connect timeouts, and Direct P2P -> Encrypted Relay fallback.
+- **Native Desktop & Complete Headless CLI Parity:** Single lightweight binary (`21.22 MiB` X11 / `24.69 MiB` Wayland background receiver PSS; `66.00 MiB` GUI open PSS; `0` processes when disabled) providing GUI, pure headless `QCoreApplication` CLI (`discover`, `devices`, `send`, `receive`, `remote send`, `remote receive`, `pair`, `trust`, `transfers`, `pause`, `resume`, `cancel`, `retry`, `history`, `settings`, `status`), XDG `.desktop` launcher, optional system tray background receiving, and reversible Thunar right-click `"Send Nearby with ZenDrop"` action.
 
 ---
 
-## Initial Target Platforms (v1.0.0)
+## Target Platforms (`v1.1.0`)
 
 | Platform | Display Server | Overlay Mechanism | Status |
 | :--- | :--- | :--- | :--- |
-| **Kali Linux — Hyprland / Caelestia** | Wayland | `zwlr_layer_shell_v1` Overlay + Caelestia palette | Live hardware verified |
-| **Kali Linux — XFCE (`xfwm4`)** | X11 | Composited ARGB + `XFixes` click-through / fallback | Verified in isolated `Xvfb`/`xfwm4` (physical second-machine test pending) |
-| **Other Linux (Debian, Ubuntu, Arch, Fedora)** | X11 / Wayland | Runtime capability detection (no hardcoded distro locks) | Designed for portability; community testing welcome |
+| **Kali Linux — Hyprland / Caelestia** | Wayland | `zwlr_layer_shell_v1` Overlay + Caelestia palette | Live hardware verified (`144 Hz`, `24.69 MiB` bg PSS) |
+| **Kali Linux — XFCE (`xfwm4`)** | X11 | Composited ARGB + `XFixes` click-through / fallback | Verified in isolated `Xvfb`/`xfwm4` (`21.22 MiB` bg PSS; physical 2-machine WAN/LAN test pending) |
+| **Other Linux (Debian, Ubuntu, Arch, Fedora)** | X11 / Wayland | Runtime capability detection (no hardcoded distro locks) | Designed for portability; universal desktop review follows Stage 5 |
 
 ---
 
@@ -45,7 +46,7 @@
 ### Install from `.deb` Package (Kali / Debian amd64)
 
 ```bash
-sudo apt install ./dist/zendrop_1.0.0_amd64.deb
+sudo apt install ./dist/zendrop_1.1.0_amd64.deb
 ```
 
 ### Build from Source
@@ -65,11 +66,20 @@ See [docs/BUILDING.md](docs/BUILDING.md) for full dependencies and reproducible 
 zendrop --version
 zendrop status --json
 zendrop discover --timeout 4
-zendrop receive
-zendrop send ./report.pdf ./photos/ --to 192.168.1.25:43210
-zendrop send ./report.pdf --qr "zendrop://pair/v1?..."
-zendrop trust list
-zendrop history --json
+zendrop receive --auto-accept-trusted
+zendrop send --to 192.168.1.25:43210 --to 192.168.1.42:53317 -- ./report.pdf ./photos/
+zendrop send --to 192.168.1.25:43210 --text "Deployment checksum OK"
+zendrop send --to 192.168.1.25:43210 --clipboard
+zendrop remote send -- ./archive.tar.zst
+zendrop remote receive 7-guitarist-revenge
+zendrop pair --qr
+zendrop trust rename <device-id> "Studio Workstation"
+zendrop trust revoke <device-id>
+zendrop transfers --json
+zendrop pause <transfer-id>
+zendrop resume <transfer-id>
+zendrop retry <transfer-id>
+zendrop history --filter remote --search archive
 ```
 
 ### Optional Thunar Right-Click Action

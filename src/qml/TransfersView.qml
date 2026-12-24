@@ -6,10 +6,46 @@ Item {
     id: root
     required property var theme
 
+    property string searchQuery: ""
+    property string activeFilter: "all" // all | send | receive | nearby | remote | completed | failed
+
+    readonly property var filteredHistory: {
+        const raw = App.history || []
+        const q = (root.searchQuery || "").trim().toLowerCase()
+        const f = root.activeFilter
+        const out = []
+        for (let i = 0; i < raw.length; ++i) {
+            const h = raw[i]
+            if (f === "send" && h.direction !== "send") continue
+            if (f === "receive" && h.direction !== "receive") continue
+            if (f === "nearby" && h.transport !== "nearby") continue
+            if (f === "remote" && h.transport !== "remote") continue
+            if (f === "completed" && h.status !== "completed") continue
+            if (f === "failed" && h.status !== "failed" && h.status !== "cancelled" && h.status !== "rejected") continue
+            if (q.length > 0) {
+                const hay = ((h.fileSummary || "") + " " + (h.peerName || "") + " " +
+                             (h.transport || "") + " " + (h.routeMode || "") + " " + (h.status || "")).toLowerCase()
+                if (hay.indexOf(q) < 0) continue
+            }
+            out.push(h)
+        }
+        return out
+    }
+
+    readonly property bool hasTerminalActiveRows: {
+        const t = App.transfers || []
+        for (let i = 0; i < t.length; ++i) {
+            const st = t[i].status
+            if (st === "completed" || st === "cancelled" || st === "failed" || st === "rejected")
+                return true
+        }
+        return false
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 24
-        spacing: 18
+        spacing: 16
 
         // Header
         RowLayout {
@@ -24,13 +60,17 @@ Item {
                     color: theme.textPrimary
                 }
                 Text {
-                    text: "Encrypted TLS 1.3 streaming transfers and SHA-256 verified transfer history."
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: "Live queue, pause/resume controls, and SHA-256 verified Nearby & Remote transfer history."
                     font.pixelSize: 12
                     color: theme.textSecondary
                 }
             }
             Button {
                 text: "Open Receive Folder"
+                leftPadding: 12
+                rightPadding: 12
                 implicitHeight: 34
                 onClicked: App.openReceivedFolder()
                 background: Rectangle {
@@ -44,6 +84,8 @@ Item {
             Button {
                 visible: App.history.length > 0
                 text: "Clear History"
+                leftPadding: 12
+                rightPadding: 12
                 implicitHeight: 34
                 onClicked: App.clearHistory()
                 background: Rectangle {
@@ -56,10 +98,10 @@ Item {
             }
         }
 
-        // Active / Live transfers section (showing BOTH individual file progress and overall progress!)
+        // Active / Paused / Queued transfers section
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: Math.min(270, Math.max(96, activeCol.implicitHeight + 28))
+            implicitHeight: Math.min(272, Math.max(92, activeCol.implicitHeight + 28))
             radius: theme.radiusMd
             color: theme.surface
             border.width: 1
@@ -73,23 +115,32 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 10
                     Text {
-                        text: "Active Transfers (" + App.transfers.length + ")"
+                        text: "Active & Queued Transfers (" + App.transfers.length + ")"
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
                         color: theme.textPrimary
                     }
                     Item { Layout.fillWidth: true }
                     Text {
-                        text: "64 KiB streaming · Live SHA-256"
+                        text: "Max concurrent: " + (App.settings.maxConcurrentTransfers || 2) + " · 64 KiB streaming · SHA-256"
                         font.pixelSize: 11
                         color: theme.textSecondary
+                    }
+                    Button {
+                        visible: root.hasTerminalActiveRows
+                        text: "Clear Finished"
+                        implicitHeight: 24
+                        onClicked: App.clearFinishedTransfers()
+                        background: Rectangle { radius: 6; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
+                        contentItem: Text { text: parent.text; font.pixelSize: 10; color: theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     }
                 }
 
                 Text {
                     visible: App.transfers.length === 0
-                    text: "No active transfers right now."
+                    text: "No active or queued transfers right now."
                     font.pixelSize: 12
                     color: theme.textSecondary
                 }
@@ -98,7 +149,7 @@ Item {
                     visible: App.transfers.length > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    implicitHeight: Math.min(210, contentHeight)
+                    implicitHeight: Math.min(212, contentHeight)
                     spacing: 8
                     clip: true
                     model: App.transfers
@@ -106,11 +157,11 @@ Item {
                     delegate: Rectangle {
                         required property var modelData
                         width: ListView.view.width
-                        height: (modelData.fileCount || 1) > 1 ? 94 : 74
+                        height: (modelData.fileCount || 1) > 1 ? 98 : 78
                         radius: theme.radiusSm
                         color: theme.surfaceElevated
                         border.width: 1
-                        border.color: theme.borderSubtle
+                        border.color: modelData.status === "paused" ? theme.warning : theme.borderSubtle
 
                         ColumnLayout {
                             anchors.fill: parent
@@ -119,20 +170,44 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 6
 
                                 Rectangle {
                                     radius: 6
                                     color: theme.accentSoft
-                                    implicitWidth: dirLbl.implicitWidth + 12
+                                    implicitWidth: dirLbl.implicitWidth + 10
                                     implicitHeight: 20
                                     Text {
                                         id: dirLbl
                                         anchors.centerIn: parent
-                                        text: modelData.direction === "receive" ? "↙ Receive" : "↗ Send"
+                                        text: (modelData.direction === "receive" ? "↙ " : "↗ ") +
+                                              (modelData.transport === "remote" ? "Remote" : "Nearby")
                                         font.pixelSize: 10
                                         font.weight: Font.DemiBold
                                         color: theme.accent
+                                    }
+                                }
+
+                                Rectangle {
+                                    radius: 6
+                                    color: modelData.status === "paused"
+                                           ? Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.16)
+                                           : (modelData.status === "failed" ? theme.dangerSoft : theme.surface)
+                                    border.width: 1
+                                    border.color: theme.border
+                                    implicitWidth: stLbl.implicitWidth + 10
+                                    implicitHeight: 20
+                                    Text {
+                                        id: stLbl
+                                        anchors.centerIn: parent
+                                        text: (modelData.status || "active").toUpperCase()
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: modelData.status === "paused"
+                                               ? theme.warning
+                                               : (modelData.status === "failed"
+                                                  ? theme.danger
+                                                  : (modelData.status === "completed" ? theme.success : theme.textSecondary))
                                     }
                                 }
 
@@ -146,14 +221,52 @@ Item {
                                 }
 
                                 Text {
-                                    text: modelData.transferredSizeText + " / " + modelData.totalSizeText + " · " + modelData.speedText + " · " + modelData.etaText
+                                    text: Math.round((modelData.progress || 0) * 100) + "% · " +
+                                          modelData.transferredSizeText + " / " + modelData.totalSizeText + " · " +
+                                          modelData.speedText + (modelData.etaText && modelData.etaText !== "—" ? (" · " + modelData.etaText) : "")
                                     font.family: "monospace"
                                     font.pixelSize: 11
                                     color: theme.textSecondary
                                 }
 
                                 Button {
-                                    visible: modelData.status === "active" || modelData.status === "offered" || modelData.status === "queued"
+                                    visible: Boolean(modelData.canPromote)
+                                    text: "Start Now"
+                                    implicitHeight: 24
+                                    onClicked: App.promoteQueuedTransfer(modelData.transferId)
+                                    background: Rectangle { radius: 6; color: theme.accentSoft; border.width: 1; border.color: theme.accentBorder }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 10; font.weight: Font.DemiBold; color: theme.accent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
+
+                                Button {
+                                    visible: Boolean(modelData.canPause)
+                                    text: "Pause"
+                                    implicitHeight: 24
+                                    onClicked: App.pauseTransfer(modelData.transferId)
+                                    background: Rectangle { radius: 6; color: theme.surface; border.width: 1; border.color: theme.border }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 10; font.weight: Font.Medium; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
+
+                                Button {
+                                    visible: Boolean(modelData.canResume)
+                                    text: "Resume"
+                                    implicitHeight: 24
+                                    onClicked: App.resumeTransfer(modelData.transferId)
+                                    background: Rectangle { radius: 6; color: theme.accentSoft; border.width: 1; border.color: theme.accentBorder }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 10; font.weight: Font.DemiBold; color: theme.accent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
+
+                                Button {
+                                    visible: Boolean(modelData.canRetry)
+                                    text: modelData.retryLabel || "Retry"
+                                    implicitHeight: 24
+                                    onClicked: App.retryTransfer(modelData.transferId)
+                                    background: Rectangle { radius: 6; color: theme.accentSoft; border.width: 1; border.color: theme.accentBorder }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 10; font.weight: Font.DemiBold; color: theme.accent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
+
+                                Button {
+                                    visible: Boolean(modelData.canCancel)
                                     text: "Cancel"
                                     implicitHeight: 24
                                     onClicked: App.cancelTransfer(modelData.transferId)
@@ -172,7 +285,11 @@ Item {
                                     height: parent.height
                                     width: parent.width * Math.max(0.0, Math.min(1.0, modelData.progress || 0.0))
                                     radius: 3
-                                    color: modelData.status === "failed" ? theme.danger : theme.accent
+                                    color: modelData.status === "failed"
+                                           ? theme.danger
+                                           : (modelData.status === "paused"
+                                              ? theme.warning
+                                              : (modelData.status === "completed" ? theme.success : theme.accent))
                                     Behavior on width {
                                         enabled: !theme.reducedMotion
                                         NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
@@ -221,7 +338,7 @@ Item {
             }
         }
 
-        // Completed / Failed Transfer History (with Open File & Open Folder actions)
+        // Searchable & Filterable Transfer History
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -235,11 +352,79 @@ Item {
                 anchors.margins: 14
                 spacing: 10
 
-                Text {
-                    text: "History (" + App.history.length + ")"
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                    color: theme.textPrimary
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Text {
+                        text: "History (" + root.filteredHistory.length +
+                              (root.filteredHistory.length !== App.history.length ? (" / " + App.history.length) : "") + ")"
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        color: theme.textPrimary
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    TextField {
+                        id: historySearchField
+                        Layout.preferredWidth: 230
+                        implicitHeight: 28
+                        placeholderText: "Search file, peer, or transport..."
+                        placeholderTextColor: theme.textMuted
+                        color: theme.textPrimary
+                        font.pixelSize: 12
+                        leftPadding: 10
+                        rightPadding: 10
+                        text: root.searchQuery
+                        onTextEdited: root.searchQuery = text
+                        background: Rectangle {
+                            radius: theme.radiusSm
+                            color: theme.surfaceElevated
+                            border.width: 1
+                            border.color: historySearchField.activeFocus ? theme.accent : theme.border
+                        }
+                    }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { id: "all", label: "All" },
+                            { id: "send", label: "Sent" },
+                            { id: "receive", label: "Received" },
+                            { id: "nearby", label: "Nearby" },
+                            { id: "remote", label: "Remote" },
+                            { id: "completed", label: "Completed" },
+                            { id: "failed", label: "Failed" }
+                        ]
+                        delegate: Button {
+                            required property var modelData
+                            readonly property bool active: root.activeFilter === modelData.id
+                            text: modelData.label
+                            leftPadding: 11
+                            rightPadding: 11
+                            implicitHeight: 25
+                            onClicked: root.activeFilter = modelData.id
+                            background: Rectangle {
+                                radius: 99
+                                color: active ? theme.accentSoft : theme.surfaceElevated
+                                border.width: 1
+                                border.color: active ? theme.accent : theme.border
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                font.pixelSize: 11
+                                font.weight: active ? Font.DemiBold : Font.Normal
+                                color: active ? theme.accent : theme.textSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                    }
                 }
 
                 Item {
@@ -247,24 +432,26 @@ Item {
                     Layout.fillHeight: true
 
                     Text {
-                        visible: App.history.length === 0
+                        visible: root.filteredHistory.length === 0
                         anchors.centerIn: parent
-                        text: "Completed, declined, and cancelled transfers appear here."
+                        text: App.history.length === 0
+                              ? "Completed, declined, cancelled, and failed transfers appear here."
+                              : "No transfer history entries match the current search or filter."
                         font.pixelSize: 12
                         color: theme.textSecondary
                     }
 
                     ListView {
-                        visible: App.history.length > 0
+                        visible: root.filteredHistory.length > 0
                         anchors.fill: parent
                         spacing: 6
                         clip: true
-                        model: App.history
+                        model: root.filteredHistory
 
                         delegate: Rectangle {
                             required property var modelData
                             width: ListView.view.width
-                            height: 58
+                            height: 62
                             radius: theme.radiusSm
                             color: theme.surfaceElevated
                             border.width: 1
@@ -293,17 +480,52 @@ Item {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
-                                    Text {
-                                        text: modelData.fileSummary
-                                        font.pixelSize: 13
-                                        font.weight: Font.Medium
-                                        color: theme.textPrimary
-                                        elide: Text.ElideMiddle
+                                    RowLayout {
                                         Layout.fillWidth: true
+                                        spacing: 6
+                                        Text {
+                                            text: modelData.fileSummary
+                                            font.pixelSize: 13
+                                            font.weight: Font.Medium
+                                            color: theme.textPrimary
+                                            elide: Text.ElideMiddle
+                                            Layout.fillWidth: true
+                                        }
+                                        Rectangle {
+                                            radius: 6
+                                            color: theme.surface
+                                            border.width: 1
+                                            border.color: theme.border
+                                            implicitWidth: trBadge.implicitWidth + 10
+                                            implicitHeight: 18
+                                            Text {
+                                                id: trBadge
+                                                anchors.centerIn: parent
+                                                text: (modelData.transport === "remote" ? "Remote · " : "Nearby · ") +
+                                                      (modelData.routeMode || "Direct TLS 1.3")
+                                                font.pixelSize: 10
+                                                color: theme.textSecondary
+                                            }
+                                        }
+                                        Rectangle {
+                                            visible: Boolean(modelData.verified)
+                                            radius: 6
+                                            color: Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.14)
+                                            implicitWidth: verBadge.implicitWidth + 10
+                                            implicitHeight: 18
+                                            Text {
+                                                id: verBadge
+                                                anchors.centerIn: parent
+                                                text: "✓ SHA-256"
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                                color: theme.success
+                                            }
+                                        }
                                     }
                                     Text {
                                         text: modelData.peerName + " · " + modelData.totalSizeText + " · " + modelData.status +
-                                              (modelData.sha256Short ? (" · sha256:" + modelData.sha256Short) : "") +
+                                              (modelData.sha256Short ? (" · " + modelData.sha256Short) : "") +
                                               (modelData.errorMessage ? (" · " + modelData.errorMessage) : "")
                                         font.pixelSize: 11
                                         color: theme.textSecondary
@@ -316,6 +538,24 @@ Item {
                                     text: modelData.timeText
                                     font.pixelSize: 11
                                     color: theme.textMuted
+                                }
+
+                                Button {
+                                    visible: Boolean(modelData.canCopyText)
+                                    text: "Copy Text"
+                                    implicitHeight: 28
+                                    onClicked: App.copyTextFileContent(modelData.destPath)
+                                    background: Rectangle { radius: 6; color: parent.hovered ? theme.accentSoft : theme.surface; border.width: 1; border.color: theme.accentBorder }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 11; font.weight: Font.Medium; color: theme.accent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                }
+
+                                Button {
+                                    visible: Boolean(modelData.canRetry)
+                                    text: modelData.retryLabel || "Retry"
+                                    implicitHeight: 28
+                                    onClicked: App.retryTransfer(modelData.transferId)
+                                    background: Rectangle { radius: 6; color: parent.hovered ? theme.accentSoft : theme.surface; border.width: 1; border.color: theme.accentBorder }
+                                    contentItem: Text { text: parent.text; font.pixelSize: 11; font.weight: Font.Medium; color: theme.accent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                 }
 
                                 Button {

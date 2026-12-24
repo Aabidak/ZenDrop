@@ -107,15 +107,20 @@ public:
     QString statusDetail() const { return m_statusDetail; }
     QString lastError() const { return m_lastError; }
     RemoteOfferInfo currentOffer() const { return m_offer; }
+    QStringList sourcePaths() const { return m_sourcePaths; }
+    bool isTextNote() const { return m_isTextNote; }
+    bool isPaused() const { return m_paused; }
     qint64 bytesTransferred() const { return m_bytesDone; }
     qint64 bytesTotal() const { return m_bytesTotal; }
     double speedBytesPerSec() const;
 
     // Sender & Receiver workflows
-    bool startSendInvitation(const QStringList& localPaths, QString* errorOut = nullptr);
+    bool startSendInvitation(const QStringList& localPaths, QString* errorOut = nullptr, bool isTextNote = false);
     bool startReceiveWithCode(const QString& rawCode, QString* errorOut = nullptr);
     void acceptIncomingOffer(const QString& conflictPolicy = {});
     void declineIncomingOffer();
+    bool pauseTransfer();
+    bool resumeTransfer();
     void cancelActiveSession();
     void releaseAllResources();
 
@@ -240,6 +245,10 @@ private:
 
     // Staging & Offer metadata
     RemoteOfferInfo m_offer;
+    QStringList m_sourcePaths;
+    bool m_isTextNote = false;
+    bool m_paused = false;
+    qint64 m_speedBaseBytes = 0;
     bool m_offerEmittedToUi = false;
     bool m_senderAuthEmitted = false;
     QString m_sendPayloadPath;
@@ -267,6 +276,7 @@ private:
     QByteArray m_recordRecvBuf;
 
     // Timers
+    QTimer m_mailboxConnectTimer;
     QTimer m_expiryTimer;
     QTimer m_relayDelayTimer;
     QTimer m_transitTimeoutTimer;

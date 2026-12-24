@@ -6,6 +6,10 @@ Item {
     id: root
     required property var theme
 
+    property string renamingDeviceId: ""
+    property string renamingOriginalName: ""
+    property string renamingAliasValue: ""
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 24
@@ -21,7 +25,7 @@ Item {
                 color: theme.textPrimary
             }
             Text {
-                text: "Pinned ECDSA P-256 SPKI fingerprints. Impersonation attempts with mismatched certificates are rejected automatically."
+                text: "Pinned ECDSA P-256 SPKI fingerprints. Rename pinned peers, manage transfer consent, or revoke trust at any time."
                 font.pixelSize: 12
                 color: theme.textSecondary
                 wrapMode: Text.WordWrap
@@ -107,7 +111,7 @@ Item {
                     }
                     Text {
                         Layout.alignment: Qt.AlignHCenter
-                        text: "Check 'Trust this device' when approving an incoming connection to pin its cryptographic identity."
+                        text: "Check 'Remember this device' when approving a connection or pair via QR to pin its cryptographic identity."
                         font.pixelSize: 12
                         color: theme.textSecondary
                     }
@@ -152,11 +156,21 @@ Item {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
-                                Text {
-                                    text: modelData.displayName
-                                    font.pixelSize: 14
-                                    font.weight: Font.DemiBold
-                                    color: theme.textPrimary
+                                RowLayout {
+                                    spacing: 6
+                                    Text {
+                                        text: modelData.displayName
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                        color: theme.textPrimary
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        visible: (modelData.customAlias || "").length > 0 && modelData.customAlias !== modelData.rawDisplayName
+                                        text: "(" + modelData.rawDisplayName + ")"
+                                        font.pixelSize: 11
+                                        color: theme.textMuted
+                                    }
                                 }
                                 Text {
                                     text: modelData.shortFingerprint + " · Last seen " + modelData.lastSeenText
@@ -181,6 +195,32 @@ Item {
                             }
 
                             Button {
+                                text: "Rename"
+                                implicitHeight: 32
+                                onClicked: {
+                                    root.renamingDeviceId = modelData.deviceId
+                                    root.renamingOriginalName = modelData.rawDisplayName || modelData.displayName
+                                    root.renamingAliasValue = modelData.customAlias || modelData.displayName
+                                    renameInput.text = root.renamingAliasValue
+                                    renamePopup.open()
+                                }
+                                background: Rectangle {
+                                    radius: theme.radiusSm
+                                    color: parent.hovered ? theme.accentSoft : theme.surface
+                                    border.width: 1
+                                    border.color: theme.border
+                                }
+                                contentItem: Text {
+                                    text: parent.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    color: theme.textPrimary
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+
+                            Button {
                                 text: "Revoke"
                                 implicitHeight: 32
                                 onClicked: App.revokeTrustedPeer(modelData.deviceId)
@@ -201,6 +241,89 @@ Item {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: renamePopup
+        anchors.centerIn: parent
+        width: 396
+        modal: true
+        padding: 20
+        background: Rectangle {
+            radius: theme.radiusLg
+            color: theme.surface
+            border.width: 1
+            border.color: theme.border
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+
+            Text {
+                text: "Rename Trusted Device"
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                color: theme.textPrimary
+            }
+            Text {
+                text: "Set a friendly local name for " + root.renamingOriginalName + ". Leave blank to restore its advertised device name."
+                font.pixelSize: 12
+                color: theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            TextField {
+                id: renameInput
+                Layout.fillWidth: true
+                implicitHeight: 36
+                placeholderText: root.renamingOriginalName
+                placeholderTextColor: theme.textMuted
+                color: theme.textPrimary
+                maximumLength: 48
+                onAccepted: {
+                    App.renameTrustedPeer(root.renamingDeviceId, renameInput.text)
+                    renamePopup.close()
+                }
+                background: Rectangle {
+                    radius: theme.radiusSm
+                    color: theme.surfaceElevated
+                    border.width: 1
+                    border.color: renameInput.activeFocus ? theme.accent : theme.border
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    text: "Reset default"
+                    implicitHeight: 32
+                    onClicked: {
+                        App.renameTrustedPeer(root.renamingDeviceId, "")
+                        renamePopup.close()
+                    }
+                    background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
+                    contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Cancel"
+                    implicitHeight: 32
+                    onClicked: renamePopup.close()
+                    background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
+                    contentItem: Text { text: parent.text; font.pixelSize: 12; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+                Button {
+                    text: "Save Name"
+                    implicitHeight: 32
+                    onClicked: {
+                        App.renameTrustedPeer(root.renamingDeviceId, renameInput.text)
+                        renamePopup.close()
+                    }
+                    background: Rectangle { radius: theme.radiusSm; color: theme.accent }
+                    contentItem: Text { text: parent.text; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.onAccent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
             }
         }

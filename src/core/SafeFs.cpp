@@ -1,11 +1,14 @@
 #include "SafeFs.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 #include <fcntl.h>
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -16,6 +19,50 @@ namespace {
 constexpr qint64 kDiskSafetyMarginBytes = 16LL * 1024 * 1024; // 16 MiB
 constexpr int kMaxPathDepth = 32;
 constexpr int kMaxPathLen = 1024;
+
+QString truncateUtf8ByBytes(const QString& s, int maxUtf8Bytes) {
+    if (maxUtf8Bytes <= 0)
+        return {};
+    if (s.toUtf8().size() <= maxUtf8Bytes)
+        return s;
+    QString out;
+    int usedBytes = 0;
+    for (int i = 0; i < s.size();) {
+        int cpLen = 1;
+        if (s[i].isHighSurrogate() && i + 1 < s.size() && s[i + 1].isLowSurrogate())
+            cpLen = 2;
+        const QString piece = s.mid(i, cpLen);
+        const int pieceBytes = piece.toUtf8().size();
+        if (usedBytes + pieceBytes > maxUtf8Bytes)
+            break;
+        out += piece;
+        usedBytes += pieceBytes;
+        i += cpLen;
+    }
+    return out;
+}
+
+QString disambiguateRelativeName(const QString& relPath, const QSet<QString>& usedPaths) {
+    if (!usedPaths.contains(relPath))
+        return relPath;
+    const int slash = relPath.lastIndexOf(QLatin1Char('/'));
+    const QString parent = (slash >= 0) ? relPath.left(slash + 1) : QString();
+    const QString leaf = (slash >= 0) ? relPath.mid(slash + 1) : relPath;
+    const QFileInfo lfi(leaf);
+    const QString base = lfi.completeBaseName().isEmpty() ? leaf : lfi.completeBaseName();
+    const QString ext = truncateUtf8ByBytes(lfi.completeBaseName().isEmpty() ? QString() : lfi.suffix(), 240);
+    for (int i = 1; i <= 9999; ++i) {
+        const QString suffix = ext.isEmpty()
+            ? QStringLiteral(" (%1)").arg(i)
+            : QStringLiteral(" (%1).%2").arg(i).arg(ext);
+        const int maxBaseBytes = qMax(1, 255 - suffix.toUtf8().size());
+        const QString candLeaf = truncateUtf8ByBytes(base, maxBaseBytes) + suffix;
+        const QString candRel = parent + candLeaf;
+        if (!usedPaths.contains(candRel))
+            return candRel;
+    }
+    return relPath;
+}
 } // namespace
 
 bool SafeFs::sanitizeRelativePath(const QString& rawRelPath, QString* cleanOut, QString* errorOut) {
@@ -51,8 +98,8 @@ bool SafeFs::sanitizeRelativePath(const QString& rawRelPath, QString* cleanOut, 
             if (errorOut) *errorOut = QStringLiteral("Path traversal or empty component rejected");
             return false;
         }
-        if (seg.size() > 255) {
-            if (errorOut) *errorOut = QStringLiteral("Filename component exceeds 255 characters");
+        if (seg.size() > 255 || seg.toUtf8().size() > 255) {
+            if (errorOut) *errorOut = QStringLiteral("Filename component exceeds 255 UTF-8 bytes");
             return false;
         }
         if (seg == QLatin1String(".zendrop-tmp")) {
@@ -191,19 +238,34 @@ QString SafeFs::resolveConflictPath(const QString& targetPath, const QString& po
         return targetPath;
     }
 
-    // Default safe policy: keep_both -> "filename (1).ext"
+    // Default safe policy: keep_both -> "filename (1).ext" (with UTF-8 255-byte NAME_MAX safe truncation)
     const QFileInfo fi(targetPath);
     const QString dir = fi.absolutePath();
-    const QString base = fi.completeBaseName();
-    const QString ext = fi.suffix();
+    const QString rawLeaf = fi.fileName();
+    const QString base = fi.completeBaseName().isEmpty() ? rawLeaf : fi.completeBaseName();
+    const QString ext = truncateUtf8ByBytes(fi.completeBaseName().isEmpty() ? QString() : fi.suffix(), 240);
     for (int i = 1; i <= 9999; ++i) {
-        const QString candidate = ext.isEmpty()
-            ? QStringLiteral("%1/%2 (%3)").arg(dir, base).arg(i)
-            : QStringLiteral("%1/%2 (%3).%4").arg(dir, base).arg(i).arg(ext);
+        const QString suffix = ext.isEmpty()
+            ? QStringLiteral(" (%1)").arg(i)
+            : QStringLiteral(" (%1).%2").arg(i).arg(ext);
+        const int maxBaseBytes = qMax(1, 255 - suffix.toUtf8().size());
+        const QString safeBase = truncateUtf8ByBytes(base, maxBaseBytes);
+        const QString candidate = QStringLiteral("%1/%2%3").arg(dir, safeBase, suffix);
         if (!QFileInfo::exists(candidate))
             return candidate;
     }
     return targetPath;
+}
+
+bool SafeFs::hasDestinationConflict(const QString& baseReceiveDir, const QStringList& relativePaths) {
+    if (baseReceiveDir.isEmpty())
+        return false;
+    for (const QString& rawRel : relativePaths) {
+        QString fullDest;
+        if (resolveSafeDestination(baseReceiveDir, rawRel, &fullDest) && QFileInfo::exists(fullDest))
+            return true;
+    }
+    return false;
 }
 
 bool SafeFs::isRegularSafeFile(const QString& path, QString* errorOut) {
@@ -284,6 +346,7 @@ bool SafeFs::collectLocalSelection(const QStringList& localPaths,
     if (!outFiles) return false;
     outFiles->clear();
     qint64 total = 0;
+    QSet<QString> usedRelPaths;
 
     for (const QString& rawPath : localPaths) {
         const QFileInfo fi(rawPath);
@@ -301,33 +364,130 @@ bool SafeFs::collectLocalSelection(const QStringList& localPaths,
             QString clean;
             if (!sanitizeRelativePath(fi.fileName(), &clean, errorOut))
                 return false;
+            clean = disambiguateRelativeName(clean, usedRelPaths);
+            usedRelPaths.insert(clean);
+
             SafeFileCandidate c;
             c.absolutePath = fi.canonicalFilePath();
             c.relativePath = clean;
             c.size = static_cast<qint64>(st.st_size);
+            c.isDirectory = false;
             outFiles->append(c);
             total += c.size;
+            if (outFiles->size() > kMaxSelectionEntries) {
+                if (errorOut) *errorOut = QStringLiteral("Selection exceeds 10,000 entries safety bound");
+                return false;
+            }
         } else if (S_ISDIR(st.st_mode)) {
-            const QString rootName = fi.fileName();
+            QString cleanRoot;
+            if (!sanitizeRelativePath(fi.fileName(), &cleanRoot, errorOut))
+                return false;
+            cleanRoot = disambiguateRelativeName(cleanRoot, usedRelPaths);
+            usedRelPaths.insert(cleanRoot);
+
             const QDir rootDir(fi.canonicalFilePath());
-            QDirIterator it(rootDir.absolutePath(), QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-            while (it.hasNext()) {
-                const QString fpath = it.next();
+            int entriesUnderRoot = 0;
+            QSet<QString> dirsWithChildren;
+
+            // 1. Collect all regular files inside the directory hierarchy (including 0-byte files)
+            QDirIterator fileIt(rootDir.absolutePath(),
+                                QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot,
+                                QDirIterator::Subdirectories);
+            while (fileIt.hasNext()) {
+                const QString fpath = fileIt.next();
                 struct stat fst{};
-                if (::lstat(QFile::encodeName(fpath).constData(), &fst) != 0 || S_ISLNK(fst.st_mode) || !S_ISREG(fst.st_mode))
+                if (::lstat(QFile::encodeName(fpath).constData(), &fst) != 0 ||
+                    S_ISLNK(fst.st_mode) || !S_ISREG(fst.st_mode)) {
                     continue;
-                const QString rel = rootName + QLatin1Char('/') + rootDir.relativeFilePath(fpath);
+                }
+                const QString subRel = rootDir.relativeFilePath(fpath);
+                // refuses any file sitting behind an intermediate symlinked subdirectory
+                if (hasSymlinkInChain(rootDir.absolutePath(), subRel))
+                    continue;
+                const QString rel = cleanRoot + QLatin1Char('/') + subRel;
                 QString clean;
                 if (!sanitizeRelativePath(rel, &clean, errorOut))
                     return false;
+
+                // Mark ancestor subdirectories as non-empty
+                QString anc = clean;
+                while (true) {
+                    const int sl = anc.lastIndexOf(QLatin1Char('/'));
+                    if (sl <= 0) break;
+                    anc = anc.left(sl);
+                    dirsWithChildren.insert(anc);
+                }
+
                 SafeFileCandidate c;
                 c.absolutePath = fpath;
                 c.relativePath = clean;
                 c.size = static_cast<qint64>(fst.st_size);
+                c.isDirectory = false;
+                usedRelPaths.insert(clean);
                 outFiles->append(c);
                 total += c.size;
-                if (outFiles->size() > 4096) {
-                    if (errorOut) *errorOut = QStringLiteral("Selection exceeds 4,096 files safety bound");
+                ++entriesUnderRoot;
+                if (outFiles->size() > kMaxSelectionEntries) {
+                    if (errorOut) *errorOut = QStringLiteral("Selection exceeds 10,000 entries safety bound");
+                    return false;
+                }
+            }
+
+            // 2. Collect empty nested subdirectories so folder trees preserve empty directories faithfully
+            QList<QPair<QString, QString>> subDirs;
+            QDirIterator dirIt(rootDir.absolutePath(),
+                               QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot,
+                               QDirIterator::Subdirectories);
+            while (dirIt.hasNext()) {
+                const QString dpath = dirIt.next();
+                struct stat dst{};
+                if (::lstat(QFile::encodeName(dpath).constData(), &dst) != 0 ||
+                    S_ISLNK(dst.st_mode) || !S_ISDIR(dst.st_mode)) {
+                    continue;
+                }
+                const QString subRel = rootDir.relativeFilePath(dpath);
+                if (hasSymlinkInChain(rootDir.absolutePath(), subRel))
+                    continue;
+                const QString rel = cleanRoot + QLatin1Char('/') + subRel;
+                QString clean;
+                if (!sanitizeRelativePath(rel, &clean, errorOut))
+                    return false;
+                subDirs.append(qMakePair(dpath, clean));
+                QString anc = clean;
+                while (true) {
+                    const int sl = anc.lastIndexOf(QLatin1Char('/'));
+                    if (sl <= 0) break;
+                    anc = anc.left(sl);
+                    dirsWithChildren.insert(anc);
+                }
+            }
+            for (const auto& dp : std::as_const(subDirs)) {
+                if (!dirsWithChildren.contains(dp.second)) {
+                    SafeFileCandidate dc;
+                    dc.absolutePath = dp.first;
+                    dc.relativePath = dp.second;
+                    dc.size = 0;
+                    dc.isDirectory = true;
+                    usedRelPaths.insert(dp.second);
+                    outFiles->append(dc);
+                    ++entriesUnderRoot;
+                    if (outFiles->size() > kMaxSelectionEntries) {
+                        if (errorOut) *errorOut = QStringLiteral("Selection exceeds 10,000 entries safety bound");
+                        return false;
+                    }
+                }
+            }
+
+            // 3. Preserve a completely empty selected root directory itself!
+            if (entriesUnderRoot == 0) {
+                SafeFileCandidate dc;
+                dc.absolutePath = rootDir.absolutePath();
+                dc.relativePath = cleanRoot;
+                dc.size = 0;
+                dc.isDirectory = true;
+                outFiles->append(dc);
+                if (outFiles->size() > kMaxSelectionEntries) {
+                    if (errorOut) *errorOut = QStringLiteral("Selection exceeds 10,000 entries safety bound");
                     return false;
                 }
             }
@@ -335,10 +495,68 @@ bool SafeFs::collectLocalSelection(const QStringList& localPaths,
     }
 
     if (outFiles->isEmpty()) {
-        if (errorOut) *errorOut = QStringLiteral("No regular files found in selection");
+        if (errorOut) *errorOut = QStringLiteral("No valid files or folders found in selection");
         return false;
     }
     if (totalBytesOut) *totalBytesOut = total;
+    return true;
+}
+
+bool SafeFs::writeStagedTextNote(const QString& stagingDir,
+                                 const QString& labelPrefix,
+                                 const QString& textContent,
+                                 QString* outPath,
+                                 QString* errorOut) {
+    const QByteArray utf8 = textContent.toUtf8();
+    if (utf8.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Text content is empty");
+        return false;
+    }
+    if (utf8.size() > kMaxTextShareBytes) {
+        if (errorOut) *errorOut = QStringLiteral("Text snippet exceeds 1 MiB safety limit; save as a file instead");
+        return false;
+    }
+    if (!QDir().mkpath(stagingDir)) {
+        if (errorOut) *errorOut = QStringLiteral("Unable to create local note staging directory");
+        return false;
+    }
+    ::chmod(QFile::encodeName(stagingDir).constData(), 0700);
+
+    QString cleanPrefix = labelPrefix.trimmed();
+    if (cleanPrefix.isEmpty())
+        cleanPrefix = QStringLiteral("ZenDrop-Note");
+    for (QChar& c : cleanPrefix) {
+        if (!c.isLetterOrNumber() && c != QLatin1Char('-') && c != QLatin1Char('_'))
+            c = QLatin1Char('-');
+    }
+
+    unsigned char rnd[3]{};
+    RAND_bytes(rnd, sizeof(rnd));
+    const QString tag = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(rnd), 3).toHex());
+    const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+    const QString fileName = QStringLiteral("%1-%2-%3.txt").arg(cleanPrefix.left(24), ts, tag);
+    const QString fullPath = QDir(stagingDir).filePath(fileName);
+
+    const int fd = ::open(QFile::encodeName(fullPath).constData(),
+                          O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to create staged text file");
+        return false;
+    }
+    qint64 written = 0;
+    while (written < utf8.size()) {
+        const ssize_t n = ::write(fd, utf8.constData() + written, static_cast<size_t>(utf8.size() - written));
+        if (n <= 0) {
+            ::close(fd);
+            ::unlink(QFile::encodeName(fullPath).constData());
+            if (errorOut) *errorOut = QStringLiteral("Failed to write staged text content");
+            return false;
+        }
+        written += n;
+    }
+    ::fsync(fd);
+    ::close(fd);
+    if (outPath) *outPath = fullPath;
     return true;
 }
 

@@ -7,6 +7,10 @@
 #include <QNetworkInterface>
 #include <QStandardPaths>
 #include <algorithm>
+#include <fcntl.h>
+#include <linux/rtnetlink.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace zendrop {
 
@@ -26,6 +30,10 @@ DiscoveryService::DiscoveryService(QObject* parent) : QObject(parent) {
     connect(&m_expiryTimer, &QTimer::timeout, this, [this]() {
         expireStalePeers();
     });
+
+    m_netlinkDebounceTimer.setSingleShot(true);
+    m_netlinkDebounceTimer.setInterval(600);
+    connect(&m_netlinkDebounceTimer, &QTimer::timeout, this, &DiscoveryService::handleNetworkInterfaceChange);
 }
 
 DiscoveryService::~DiscoveryService() {
@@ -59,6 +67,7 @@ void DiscoveryService::setDiscoverable(bool enabled) {
         return;
     m_discoverable = enabled;
     if (enabled) {
+        setupNetlinkWatcher();
         startAvahiPublish();
         sendMulticastBeacon(false);
         m_beaconTimer.start();
@@ -66,6 +75,38 @@ void DiscoveryService::setDiscoverable(bool enabled) {
         m_beaconTimer.stop();
         sendMulticastBeacon(true); // polite goodbye
         stopAvahiPublish();
+        if (!m_browsing)
+            teardownNetlinkWatcher();
+    }
+}
+
+void DiscoveryService::rebindMulticastListener() {
+    if (m_udp) {
+        m_udp->disconnect(this);
+        m_udp->close();
+        m_udp->deleteLater();
+        m_udp = nullptr;
+    }
+    m_udp = new QUdpSocket(this);
+    if (m_udp->bind(QHostAddress::AnyIPv4, m_multicastPort,
+                    QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
+        m_udp->setSocketOption(QAbstractSocket::MulticastTtlOption, 1); // Strictly local subnet only!
+        m_udp->setSocketOption(QAbstractSocket::MulticastLoopbackOption, 1);
+        bool joinedAny = false;
+        for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
+            const auto f = iface.flags();
+            if (!f.testFlag(QNetworkInterface::IsUp) || !f.testFlag(QNetworkInterface::IsRunning) ||
+                !f.testFlag(QNetworkInterface::CanMulticast)) {
+                continue;
+            }
+            if (!m_preferredInterface.isEmpty() && iface.name() != m_preferredInterface)
+                continue;
+            if (m_udp->joinMulticastGroup(m_multicastGroup, iface))
+                joinedAny = true;
+        }
+        if (!joinedAny)
+            m_udp->joinMulticastGroup(m_multicastGroup);
+        connect(m_udp, &QUdpSocket::readyRead, this, &DiscoveryService::onUdpReadyRead);
     }
 }
 
@@ -73,30 +114,11 @@ void DiscoveryService::startBrowsing() {
     if (m_browsing)
         return;
     m_browsing = true;
+    setupNetlinkWatcher();
 
     // Bind admin-scoped LAN multicast UDP listener (works offline on Wi-Fi, Ethernet, hotspot, and non-Avahi distros)
     if (!m_udp) {
-        m_udp = new QUdpSocket(this);
-        if (m_udp->bind(QHostAddress::AnyIPv4, m_multicastPort,
-                        QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
-            m_udp->setSocketOption(QAbstractSocket::MulticastTtlOption, 1); // Strictly local subnet only!
-            m_udp->setSocketOption(QAbstractSocket::MulticastLoopbackOption, 1);
-            bool joinedAny = false;
-            for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
-                const auto f = iface.flags();
-                if (!f.testFlag(QNetworkInterface::IsUp) || !f.testFlag(QNetworkInterface::IsRunning) ||
-                    !f.testFlag(QNetworkInterface::CanMulticast)) {
-                    continue;
-                }
-                if (!m_preferredInterface.isEmpty() && iface.name() != m_preferredInterface)
-                    continue;
-                if (m_udp->joinMulticastGroup(m_multicastGroup, iface))
-                    joinedAny = true;
-            }
-            if (!joinedAny)
-                m_udp->joinMulticastGroup(m_multicastGroup);
-            connect(m_udp, &QUdpSocket::readyRead, this, &DiscoveryService::onUdpReadyRead);
-        }
+        rebindMulticastListener();
     }
 
     startAvahiBrowse();
@@ -117,16 +139,81 @@ void DiscoveryService::stopBrowsing() {
         m_udp->deleteLater();
         m_udp = nullptr;
     }
+    if (!m_discoverable)
+        teardownNetlinkWatcher();
 }
 
 void DiscoveryService::stopAll() {
+    m_netlinkDebounceTimer.stop();
     setDiscoverable(false);
     stopBrowsing();
+    teardownNetlinkWatcher();
     if (m_beaconSender) {
         m_beaconSender->close();
         m_beaconSender->deleteLater();
         m_beaconSender = nullptr;
     }
+}
+
+void DiscoveryService::setupNetlinkWatcher() {
+    if (m_netlinkFd >= 0)
+        return;
+    const int fd = ::socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0)
+        return;
+    sockaddr_nl addr{};
+    addr.nl_family = AF_NETLINK;
+    addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR;
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        return;
+    }
+    m_netlinkFd = fd;
+    m_netlinkNotifier = new QSocketNotifier(m_netlinkFd, QSocketNotifier::Read, this);
+    connect(m_netlinkNotifier, &QSocketNotifier::activated, this, [this](QSocketDescriptor, QSocketNotifier::Type) {
+        if (m_netlinkFd < 0) return;
+        char drainBuf[4096];
+        bool sawNetChange = false;
+        while (true) {
+            const ssize_t n = ::recv(m_netlinkFd, drainBuf, sizeof(drainBuf), MSG_DONTWAIT);
+            if (n <= 0) break;
+            sawNetChange = true;
+        }
+        if (sawNetChange)
+            m_netlinkDebounceTimer.start();
+    });
+}
+
+void DiscoveryService::teardownNetlinkWatcher() {
+    if (m_netlinkNotifier) {
+        m_netlinkNotifier->setEnabled(false);
+        m_netlinkNotifier->deleteLater();
+        m_netlinkNotifier = nullptr;
+    }
+    if (m_netlinkFd >= 0) {
+        ::close(m_netlinkFd);
+        m_netlinkFd = -1;
+    }
+}
+
+void DiscoveryService::handleNetworkInterfaceChange() {
+    if (m_beaconSender) {
+        m_beaconSender->close();
+        m_beaconSender->deleteLater();
+        m_beaconSender = nullptr;
+    }
+    if (m_browsing) {
+        rebindMulticastListener();
+        stopAvahiBrowse();
+        startAvahiBrowse();
+    }
+    if (m_discoverable) {
+        stopAvahiPublish();
+        startAvahiPublish();
+        sendMulticastBeacon(false);
+    }
+    expireStalePeers();
+    emit networkInterfaceChanged();
 }
 
 void DiscoveryService::refreshNow() {
@@ -371,12 +458,14 @@ void DiscoveryService::upsertPeer(const DiscoveredPeer& incoming) {
 
     DiscoveredPeer next = incoming;
     next.trusted = m_trustedMap.value(incoming.deviceId, false);
+    next.customAlias = m_aliasMap.value(incoming.deviceId);
     m_peers.insert(next.deviceId, next);
     if (m_browsing && !m_expiryTimer.isActive())
         m_expiryTimer.start();
 
     const bool metadataChanged = !existed ||
         prev.displayName != next.displayName ||
+        prev.customAlias != next.customAlias ||
         prev.host != next.host ||
         prev.port != next.port ||
         prev.compatible != next.compatible ||
@@ -413,31 +502,40 @@ void DiscoveryService::expireStalePeers(qint64 nowMs) {
     }
 }
 
-void DiscoveryService::markTrustedState(const QHash<QString, bool>& trustedMap) {
+void DiscoveryService::markTrustedState(const QHash<QString, bool>& trustedMap,
+                                        const QHash<QString, QString>& aliasMap) {
     m_trustedMap = trustedMap;
+    m_aliasMap = aliasMap;
     bool changed = false;
     for (auto it = m_peers.begin(); it != m_peers.end(); ++it) {
         const bool t = m_trustedMap.value(it->deviceId, false);
-        if (it->trusted != t) {
+        const QString al = m_aliasMap.value(it->deviceId);
+        if (it->trusted != t || it->customAlias != al) {
             it->trusted = t;
+            it->customAlias = al;
             changed = true;
         }
     }
-    if (changed)
+    if (changed) {
+        recomputeDisambiguatedNames();
         emit peersChanged();
+    }
 }
 
 void DiscoveryService::recomputeDisambiguatedNames() {
     QHash<QString, int> nameCounts;
-    for (const auto& p : std::as_const(m_peers))
-        nameCounts[p.displayName.toLower()]++;
+    for (const auto& p : std::as_const(m_peers)) {
+        const QString base = !p.customAlias.trimmed().isEmpty() ? p.customAlias.trimmed() : p.displayName;
+        nameCounts[base.toLower()]++;
+    }
 
     for (auto it = m_peers.begin(); it != m_peers.end(); ++it) {
-        if (nameCounts.value(it->displayName.toLower()) > 1) {
+        const QString base = !it->customAlias.trimmed().isEmpty() ? it->customAlias.trimmed() : it->displayName;
+        if (nameCounts.value(base.toLower()) > 1) {
             it->disambiguatedName = QStringLiteral("%1 (%2)")
-                .arg(it->displayName, it->deviceId.left(4).toUpper());
+                .arg(base, it->deviceId.left(4).toUpper());
         } else {
-            it->disambiguatedName = it->displayName;
+            it->disambiguatedName = base;
         }
     }
 }

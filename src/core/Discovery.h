@@ -4,6 +4,7 @@
 #include <QHostAddress>
 #include <QObject>
 #include <QProcess>
+#include <QSocketNotifier>
 #include <QTimer>
 #include <QUdpSocket>
 
@@ -12,6 +13,7 @@ namespace zendrop {
 struct DiscoveredPeer {
     QString deviceId;
     QString displayName;
+    QString customAlias;
     QString disambiguatedName;
     QString avatarId = QStringLiteral("wave");
     QString host;
@@ -43,8 +45,10 @@ public:
     void stopAll();
 
     void refreshNow();
+    void handleNetworkInterfaceChange();
     void addManualPeer(const DiscoveredPeer& peer);
-    void markTrustedState(const QHash<QString, bool>& trustedMap);
+    void markTrustedState(const QHash<QString, bool>& trustedMap,
+                          const QHash<QString, QString>& aliasMap = {});
     QList<DiscoveredPeer> peers() const;
     bool findPeer(const QString& deviceId, DiscoveredPeer* out) const;
 
@@ -56,8 +60,12 @@ signals:
     void peersChanged();
     void peerDiscovered(const DiscoveredPeer& peer);
     void peerRemoved(const QString& deviceId);
+    void networkInterfaceChanged();
 
 private:
+    void setupNetlinkWatcher();
+    void teardownNetlinkWatcher();
+    void rebindMulticastListener();
     void startAvahiPublish();
     void stopAvahiPublish();
     void startAvahiBrowse();
@@ -85,8 +93,12 @@ private:
     QUdpSocket* m_beaconSender = nullptr;
     QTimer m_beaconTimer;
     QTimer m_expiryTimer;
+    QTimer m_netlinkDebounceTimer;
+    int m_netlinkFd = -1;
+    QSocketNotifier* m_netlinkNotifier = nullptr;
     QHash<QString, DiscoveredPeer> m_peers;
     QHash<QString, bool> m_trustedMap;
+    QHash<QString, QString> m_aliasMap;
 };
 
 } // namespace zendrop

@@ -106,11 +106,15 @@ void TransferEngine::stopListening() {
 
 void TransferEngine::stopAllAndClose(const QString& reason) {
     stopListening();
+    m_sendQueueOrder.clear();
     const QStringList tids = m_transfers.keys();
     for (const QString& tid : tids) {
         auto it = m_transfers.find(tid);
         if (it != m_transfers.end() &&
-            (it->status == QLatin1String("active") || it->status == QLatin1String("offered"))) {
+            (it->status == QLatin1String("active") ||
+             it->status == QLatin1String("offered") ||
+             it->status == QLatin1String("paused") ||
+             it->status == QLatin1String("queued"))) {
             cancelTransfer(tid);
         }
     }
@@ -234,6 +238,17 @@ QString TransferEngine::connectToPeer(const QString& host,
     m_sessions.insert(sid, s);
     attachSocketHandlers(sid);
 
+    s->connectTimer = new QTimer(this);
+    s->connectTimer->setSingleShot(true);
+    s->connectTimer->setInterval(m_connectTimeoutMs);
+    connect(s->connectTimer, &QTimer::timeout, this, [this, sid]() {
+        auto it = m_sessions.find(sid);
+        if (it != m_sessions.end() && !it.value()->tlsHandshakeDone && !it.value()->closing) {
+            failSession(it.value().get(), QStringLiteral("Connection timed out — peer unreachable"));
+        }
+    });
+    s->connectTimer->start();
+
     connect(sock, &QTcpSocket::connected, this, [this, sid]() {
         pumpTls(sid);
     });
@@ -299,6 +314,8 @@ void TransferEngine::pumpTls(const QString& sid) {
         flushBioWrite(s.get());
         if (ret == 1) {
             s->tlsHandshakeDone = true;
+            if (s->connectTimer)
+                s->connectTimer->stop();
             onTlsHandshakeEstablished(s.get());
             // Fall through in case app data arrived alongside Finished
         } else {
@@ -316,7 +333,10 @@ void TransferEngine::pumpTls(const QString& sid) {
         const int n = SSL_read(s->ssl, plain, sizeof(plain));
         flushBioWrite(s.get());
         if (n > 0) {
-            if (s->readBuf.size() + n > static_cast<qsizetype>(kMaxChunkFrameBytes + 65536)) {
+            const qsizetype maxReadBuf = (s->info.state == QLatin1String("connected"))
+                ? static_cast<qsizetype>(kMaxManifestFrameBytes + 65536)
+                : static_cast<qsizetype>(kMaxControlFrameBytes + 65536);
+            if (s->readBuf.size() + n > maxReadBuf) {
                 failSession(s.get(), QStringLiteral("Decrypted frame buffer exceeded safe memory bound"));
                 break;
             }
@@ -443,6 +463,25 @@ void TransferEngine::handleFrame(SessionCtx* s, const Frame& frame) {
         return;
     }
 
+    // Reject post-authorization message types BEFORE allocating/parsing up to 2 MiB JSON (CWE-400)
+    switch (frame.type) {
+    case MsgType::TransferOffer:
+    case MsgType::TransferDecision:
+    case MsgType::FileComplete:
+    case MsgType::TransferComplete:
+    case MsgType::TransferCancel:
+    case MsgType::TransferPause:
+    case MsgType::TransferResume:
+    case MsgType::FileRequest:
+        if (s->info.state != QLatin1String("connected")) {
+            failSession(s, QStringLiteral("Unauthorized transfer control frame before session confirmation"));
+            return;
+        }
+        break;
+    default:
+        break;
+    }
+
     QJsonObject obj;
     QString err;
     if (!Protocol::parseJsonPayload(frame.payload, &obj, &err)) {
@@ -480,6 +519,12 @@ void TransferEngine::handleFrame(SessionCtx* s, const Frame& frame) {
         break;
     case MsgType::TransferCancel:
         handleTransferCancel(s, obj);
+        break;
+    case MsgType::TransferPause:
+        handleTransferPause(s, obj);
+        break;
+    case MsgType::TransferResume:
+        handleTransferResume(s, obj);
         break;
     case MsgType::FileRequest:
         handleFileRequest(s, obj);
@@ -526,9 +571,16 @@ void TransferEngine::handleHello(SessionCtx* s, const QJsonObject& o, bool isAck
         return;
     }
 
-    s->info.peerDisplayName = o.value(QStringLiteral("display_name")).toString(QStringLiteral("ZenDrop Device")).trimmed().left(48);
-    if (s->info.peerDisplayName.isEmpty())
-        s->info.peerDisplayName = QStringLiteral("ZenDrop Device");
+    QString advertisedName = o.value(QStringLiteral("display_name")).toString(QStringLiteral("ZenDrop Device")).trimmed().left(48);
+    if (advertisedName.isEmpty())
+        advertisedName = QStringLiteral("ZenDrop Device");
+    TrustedPeer pinnedAlias;
+    if (s->info.trusted && m_config->findTrustedById(s->info.peerDeviceId, &pinnedAlias) &&
+        !pinnedAlias.customAlias.trimmed().isEmpty()) {
+        s->info.peerDisplayName = pinnedAlias.effectiveName();
+    } else {
+        s->info.peerDisplayName = advertisedName;
+    }
     s->info.peerAvatarId = o.value(QStringLiteral("avatar_id")).toString(QStringLiteral("wave"));
 
     if (!isAck) {
@@ -643,16 +695,18 @@ void TransferEngine::acceptConnection(const QString& sessionId, bool trustPeer, 
 
     if (trustPeer || s->info.trusted) {
         TrustedPeer tp;
-        m_config->findTrustedById(s->info.peerDeviceId, &tp);
+        const bool hadExisting = m_config->findTrustedById(s->info.peerDeviceId, &tp);
         tp.deviceId = s->info.peerDeviceId;
         tp.fingerprint = s->info.peerFingerprint;
-        tp.displayName = s->info.peerDisplayName;
+        if (!hadExisting || tp.customAlias.trimmed().isEmpty() || tp.displayName.isEmpty())
+            tp.displayName = s->info.peerDisplayName;
         tp.avatarId = s->info.peerAvatarId;
         if (tp.addedAt <= 0)
             tp.addedAt = QDateTime::currentSecsSinceEpoch();
         tp.lastSeen = QDateTime::currentSecsSinceEpoch();
         m_config->upsertTrustedPeer(tp);
         s->info.trusted = true;
+        s->info.peerDisplayName = tp.effectiveName();
     }
 
     QJsonObject dec{{QStringLiteral("accepted"), true}, {QStringLiteral("trusted"), s->info.trusted}};
@@ -699,7 +753,15 @@ void TransferEngine::handleConnectDecision(SessionCtx* s, const QJsonObject& o) 
     // Genuine authenticated confirmation: send SessionConfirmed so BOTH ends trigger synchronized confirmation wave!
     s->info.state = QStringLiteral("connected");
     sendTlsFrame(s, Protocol::encodeJson(MsgType::SessionConfirmed, QJsonObject{{QStringLiteral("ts"), QDateTime::currentSecsSinceEpoch()}}));
+    const QString sid = s->info.sessionId;
+    const QStringList autoPaths = s->autoSendPathsOnConfirm;
+    const bool autoText = s->autoSendIsTextNote;
+    s->autoSendPathsOnConfirm.clear();
+    s->autoSendIsTextNote = false;
     emit connectionConfirmed(s->info);
+    if (!autoPaths.isEmpty() && m_sessions.contains(sid)) {
+        sendFiles(sid, autoPaths, nullptr, autoText);
+    }
 }
 
 void TransferEngine::handleSessionConfirmed(SessionCtx* s, const QJsonObject& /*o*/) {
@@ -716,7 +778,96 @@ void TransferEngine::disconnectSession(const QString& sessionId) {
     cleanupSession(sessionId, true, true);
 }
 
-QString TransferEngine::sendFiles(const QString& sessionId, const QStringList& localPaths, QString* errorOut) {
+int TransferEngine::countRunningOutgoingTransfers() const {
+    int count = 0;
+    for (auto it = m_transfers.constBegin(); it != m_transfers.constEnd(); ++it) {
+        if (it->direction == QLatin1String("send") &&
+            (it->status == QLatin1String("active") || it->status == QLatin1String("offered"))) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void TransferEngine::dispatchQueuedSendOffer(const QString& transferId) {
+    auto tIt = m_transfers.find(transferId);
+    auto scIt = m_sendCtxs.find(transferId);
+    if (tIt == m_transfers.end() || scIt == m_sendCtxs.end())
+        return;
+    auto sIt = m_sessions.find(tIt->sessionId);
+    if (sIt == m_sessions.end() || sIt.value()->info.state != QLatin1String("connected")) {
+        m_sendCtxs.erase(scIt);
+        m_sendQueueOrder.removeAll(transferId);
+        tIt->status = QStringLiteral("failed");
+        tIt->errorMessage = QStringLiteral("Target session disconnected while transfer was queued");
+        finalizeTransferHistory(*tIt);
+        emit transferFailed(*tIt);
+        return;
+    }
+
+    m_sendQueueOrder.removeAll(transferId);
+    scIt.value()->queued = false;
+    scIt.value()->awaitingDecision = true;
+    tIt->status = QStringLiteral("offered");
+
+    QJsonArray filesArr;
+    for (const auto& spec : std::as_const(tIt->files)) {
+        QJsonObject fo;
+        fo[QStringLiteral("rel_path")] = spec.relativePath;
+        fo[QStringLiteral("size")] = spec.size;
+        fo[QStringLiteral("sha256")] = spec.sha256;
+        if (spec.isDirectory)
+            fo[QStringLiteral("is_dir")] = true;
+        filesArr.append(fo);
+    }
+
+    QJsonObject offer;
+    offer[QStringLiteral("transfer_id")] = tIt->transferId;
+    offer[QStringLiteral("total_bytes")] = tIt->totalBytes;
+    if (tIt->isTextNote)
+        offer[QStringLiteral("is_text_note")] = true;
+    offer[QStringLiteral("files")] = filesArr;
+    sendTlsFrame(sIt.value().get(), Protocol::encodeJson(MsgType::TransferOffer, offer));
+    emit transferUpdated(*tIt);
+}
+
+void TransferEngine::pumpTransferQueue() {
+    const int maxConc = qBound(1, m_config->settings().maxConcurrentTransfers, 4);
+    while (!m_sendQueueOrder.isEmpty() && countRunningOutgoingTransfers() < maxConc) {
+        const QString nextTid = m_sendQueueOrder.takeFirst();
+        auto tIt = m_transfers.find(nextTid);
+        if (tIt == m_transfers.end() || tIt->status != QLatin1String("queued"))
+            continue;
+        dispatchQueuedSendOffer(nextTid);
+    }
+}
+
+bool TransferEngine::promoteQueuedTransfer(const QString& transferId) {
+    auto tIt = m_transfers.find(transferId);
+    if (tIt == m_transfers.end() || tIt->status != QLatin1String("queued"))
+        return false;
+    dispatchQueuedSendOffer(transferId);
+    return true;
+}
+
+void TransferEngine::clearFinishedTransfers() {
+    QStringList toRemove;
+    for (auto it = m_transfers.constBegin(); it != m_transfers.constEnd(); ++it) {
+        if (it->status == QLatin1String("completed") ||
+            it->status == QLatin1String("cancelled") ||
+            it->status == QLatin1String("failed") ||
+            it->status == QLatin1String("rejected")) {
+            toRemove.append(it.key());
+        }
+    }
+    for (const QString& tid : toRemove)
+        m_transfers.remove(tid);
+}
+
+QString TransferEngine::sendFiles(const QString& sessionId,
+                                  const QStringList& localPaths,
+                                  QString* errorOut,
+                                  bool isTextNote) {
     auto sIt = m_sessions.find(sessionId);
     if (sIt == m_sessions.end() || sIt.value()->info.state != QLatin1String("connected")) {
         if (errorOut) *errorOut = QStringLiteral("No active authorized session");
@@ -728,54 +879,61 @@ QString TransferEngine::sendFiles(const QString& sessionId, const QStringList& l
     if (!SafeFs::collectLocalSelection(localPaths, &candidates, &totalBytes, errorOut))
         return {};
 
-    // Compute authentic streaming SHA-256 for every selected file
+    // Compute authentic streaming SHA-256 for every selected regular file (0-byte hash for empty dirs)
     TransferState ts;
     ts.transferId = Identity::randomHex(12);
     ts.sessionId = sessionId;
     ts.direction = QStringLiteral("send");
     ts.peerDeviceId = sIt.value()->info.peerDeviceId;
+    ts.peerFingerprint = sIt.value()->info.peerFingerprint;
     ts.peerName = sIt.value()->info.peerDisplayName;
-    ts.status = QStringLiteral("offered");
+    ts.peerHost = sIt.value()->info.peerHost;
+    ts.peerPort = sIt.value()->info.peerPort;
+    ts.isTextNote = isTextNote;
+    ts.sourcePaths = localPaths;
     ts.totalBytes = totalBytes;
     ts.createdAt = QDateTime::currentSecsSinceEpoch();
 
-    QJsonArray filesArr;
+    static const QString kEmptyDirHash = QString(64, QLatin1Char('0'));
     for (const auto& c : candidates) {
-        QString hashErr;
-        const QString digest = SafeFs::computeFileSha256(c.absolutePath, -1, &hashErr);
-        if (digest.isEmpty()) {
-            if (errorOut) *errorOut = hashErr;
-            return {};
-        }
         TransferFileSpec spec;
         spec.relativePath = c.relativePath;
         spec.localSourcePath = c.absolutePath;
         spec.size = c.size;
-        spec.sha256 = digest;
+        spec.isDirectory = c.isDirectory;
+        if (c.isDirectory) {
+            spec.sha256 = kEmptyDirHash;
+        } else {
+            QString hashErr;
+            const QString digest = SafeFs::computeFileSha256(c.absolutePath, -1, &hashErr);
+            if (digest.isEmpty()) {
+                if (errorOut) *errorOut = hashErr;
+                return {};
+            }
+            spec.sha256 = digest;
+        }
         ts.files.append(spec);
-
-        QJsonObject fo;
-        fo[QStringLiteral("rel_path")] = spec.relativePath;
-        fo[QStringLiteral("size")] = spec.size;
-        fo[QStringLiteral("sha256")] = spec.sha256;
-        filesArr.append(fo);
     }
+
+    const int maxConc = qBound(1, m_config->settings().maxConcurrentTransfers, 4);
+    const bool shouldQueue = (countRunningOutgoingTransfers() >= maxConc);
+    ts.status = shouldQueue ? QStringLiteral("queued") : QStringLiteral("offered");
 
     auto sctx = std::make_shared<ActiveSendCtx>();
     sctx->transferId = ts.transferId;
     sctx->sessionId = sessionId;
     sctx->awaitingDecision = true;
+    sctx->queued = shouldQueue;
 
     m_transfers.insert(ts.transferId, ts);
     m_sendCtxs.insert(ts.transferId, sctx);
 
-    QJsonObject offer;
-    offer[QStringLiteral("transfer_id")] = ts.transferId;
-    offer[QStringLiteral("total_bytes")] = ts.totalBytes;
-    offer[QStringLiteral("files")] = filesArr;
-    sendTlsFrame(sIt.value().get(), Protocol::encodeJson(MsgType::TransferOffer, offer));
-
-    emit transferUpdated(ts);
+    if (shouldQueue) {
+        m_sendQueueOrder.append(ts.transferId);
+        emit transferUpdated(ts);
+    } else {
+        dispatchQueuedSendOffer(ts.transferId);
+    }
     return ts.transferId;
 }
 
@@ -787,10 +945,13 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
 
     const QString tid = o.value(QStringLiteral("transfer_id")).toString();
     const QJsonArray filesArr = o.value(QStringLiteral("files")).toArray();
-    if (tid.size() < 8 || tid.size() > 64 || filesArr.isEmpty() || filesArr.size() > kMaxFilesPerTransfer) {
+    if (tid.size() < 8 || tid.size() > 64 || m_transfers.contains(tid) ||
+        filesArr.isEmpty() || filesArr.size() > kMaxFilesPerTransfer) {
         sendTlsFrame(s, Protocol::encodeJson(MsgType::TransferDecision, QJsonObject{
             {QStringLiteral("transfer_id"), tid}, {QStringLiteral("accepted"), false},
-            {QStringLiteral("reason"), QStringLiteral("Invalid or oversized file manifest")}
+            {QStringLiteral("reason"), m_transfers.contains(tid)
+                ? QStringLiteral("Duplicate transfer ID rejected")
+                : QStringLiteral("Invalid or oversized file manifest")}
         }));
         return;
     }
@@ -801,7 +962,11 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
     ts.sessionId = s->info.sessionId;
     ts.direction = QStringLiteral("receive");
     ts.peerDeviceId = s->info.peerDeviceId;
+    ts.peerFingerprint = s->info.peerFingerprint;
     ts.peerName = s->info.peerDisplayName;
+    ts.peerHost = s->info.peerHost;
+    ts.peerPort = s->info.peerPort;
+    ts.isTextNote = o.value(QStringLiteral("is_text_note")).toBool(false);
     ts.status = QStringLiteral("offered");
     ts.createdAt = QDateTime::currentSecsSinceEpoch();
 
@@ -813,11 +978,13 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
         const QString rawRel = fo.value(QStringLiteral("rel_path")).toString();
         const qint64 sz = fo.value(QStringLiteral("size")).toInteger(-1);
         const QString sha = fo.value(QStringLiteral("sha256")).toString().toLower();
+        const bool isDir = fo.value(QStringLiteral("is_dir")).toBool(false);
 
         QString cleanRel;
         QString destErr;
         if (!SafeFs::sanitizeRelativePath(rawRel, &cleanRel, &destErr) ||
             sz < 0 || sz > kMaxSingleTransferBytes ||
+            (isDir && sz != 0) ||
             totalBytes > (kMaxSingleTransferBytes - sz) ||
             sha.size() != 64) {
             sendTlsFrame(s, Protocol::encodeJson(MsgType::TransferDecision, QJsonObject{
@@ -841,19 +1008,22 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
         spec.relativePath = cleanRel;
         spec.size = sz;
         spec.sha256 = sha;
+        spec.isDirectory = isDir;
         spec.finalPath = fullDest;
-        // Bind partial resume file strictly to authenticated sender fingerprint + expected SHA-256!
-        const QString resumeKey = QStringLiteral("%1_%2_%3")
-            .arg(s->info.peerDeviceId.left(12), sha.left(16)).arg(i);
-        spec.partPath = tmpBase + QLatin1Char('/') + resumeKey + QStringLiteral(".part");
+        if (!isDir) {
+            // Bind partial resume file strictly to authenticated sender fingerprint + expected SHA-256!
+            const QString resumeKey = QStringLiteral("%1_%2_%3")
+                .arg(s->info.peerDeviceId.left(12), sha.left(16)).arg(i);
+            spec.partPath = tmpBase + QLatin1Char('/') + resumeKey + QStringLiteral(".part");
 
-        // Detect valid partial data for verified resume
-        const QFileInfo pfi(spec.partPath);
-        if (pfi.exists() && pfi.isFile() && !pfi.isSymLink() && pfi.size() > 0 && pfi.size() < spec.size) {
-            const QString prefixHash = SafeFs::computeFileSha256(spec.partPath, pfi.size());
-            if (prefixHash.size() == 64) {
-                spec.resumeOffset = pfi.size();
-                spec.resumePrefixSha256 = prefixHash;
+            // Detect valid partial data for verified resume
+            const QFileInfo pfi(spec.partPath);
+            if (pfi.exists() && pfi.isFile() && !pfi.isSymLink() && pfi.size() > 0 && pfi.size() < spec.size) {
+                const QString prefixHash = SafeFs::computeFileSha256(spec.partPath, pfi.size());
+                if (prefixHash.size() == 64) {
+                    spec.resumeOffset = pfi.size();
+                    spec.resumePrefixSha256 = prefixHash;
+                }
             }
         }
 
@@ -880,9 +1050,17 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
 
     m_transfers.insert(tid, ts);
 
+    QStringList offerRelPaths;
+    offerRelPaths.reserve(ts.files.size());
+    for (const auto& f : std::as_const(ts.files))
+        offerRelPaths.append(f.relativePath);
+    const bool replaceNeedsExplicitConfirm =
+        (cfg.conflictPolicy == QLatin1String("replace") &&
+         SafeFs::hasDestinationConflict(cfg.receiveDir, offerRelPaths));
+
     // 1. Single-use pre-approval check: ONLY if receiver already explicitly clicked Accept on the incoming
     //    connection request card showing this exact file count, exact total byte count, and exact file names
-    //    (blocks any bait-and-switch manifest substitution automatically!).
+    //    (blocks any bait-and-switch manifest substitution AND never bypasses Replace overwrite confirmation!).
     if (s->singleUsePreviewApproved) {
         s->singleUsePreviewApproved = false;
         bool exactMatch = (ts.files.size() == s->approvedPreviewCount &&
@@ -893,7 +1071,7 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
             if (ts.files[i].relativePath.left(96) != s->approvedPreviewNames[i])
                 exactMatch = false;
         }
-        if (exactMatch) {
+        if (exactMatch && !replaceNeedsExplicitConfirm) {
             acceptTransfer(tid);
             return;
         }
@@ -901,7 +1079,7 @@ void TransferEngine::handleTransferOffer(SessionCtx* s, const QJsonObject& o) {
 
     // 2. Auto-accept ONLY if receiver explicitly disabled requireTransferConfirm AND peer is trusted with autoAcceptTransfers
     TrustedPeer tp;
-    if (!cfg.requireTransferConfirm && s->info.trusted &&
+    if (!replaceNeedsExplicitConfirm && !cfg.requireTransferConfirm && s->info.trusted &&
         m_config->findTrustedById(s->info.peerDeviceId, &tp) && tp.autoAcceptTransfers) {
         acceptTransfer(tid);
         return;
@@ -977,10 +1155,14 @@ void TransferEngine::declineTransfer(const QString& transferId) {
 }
 
 void TransferEngine::handleTransferDecision(SessionCtx* s, const QJsonObject& o) {
+    if (!s || s->info.state != QLatin1String("connected"))
+        return;
     const QString tid = o.value(QStringLiteral("transfer_id")).toString();
     auto tIt = m_transfers.find(tid);
     auto scIt = m_sendCtxs.find(tid);
     if (tIt == m_transfers.end() || scIt == m_sendCtxs.end()) return;
+    if (tIt->sessionId != s->info.sessionId || tIt->direction != QLatin1String("send") || !scIt.value()->awaitingDecision)
+        return;
 
     const bool accepted = o.value(QStringLiteral("accepted")).toBool(false);
     if (!accepted) {
@@ -989,6 +1171,7 @@ void TransferEngine::handleTransferDecision(SessionCtx* s, const QJsonObject& o)
         finalizeTransferHistory(*tIt);
         m_sendCtxs.erase(scIt);
         emit transferFailed(*tIt);
+        pumpTransferQueue();
         return;
     }
 
@@ -1046,8 +1229,8 @@ void TransferEngine::pumpNextSendChunk(const QString& transferId) {
     auto s = sIt.value();
     auto sctx = scIt.value();
 
-    // Respect socket backpressure (bounded <= 512 KiB in-flight socket buffer -> low constant RAM!)
-    if (s->socket->bytesToWrite() > 512 * 1024)
+    // Respect socket backpressure (bounded <= 1 MiB in-flight socket buffer -> low constant RAM + peak NVMe throughput!)
+    if (s->socket->bytesToWrite() > 1024 * 1024)
         return;
 
     // Optional bandwidth limiter (KiB/s)
@@ -1070,7 +1253,7 @@ void TransferEngine::pumpNextSendChunk(const QString& transferId) {
     }
 
     int chunksThisPump = 0;
-    while (chunksThisPump < 4 && tIt->status == QLatin1String("active") && s->socket->bytesToWrite() <= 512 * 1024) {
+    while (chunksThisPump < 16 && tIt->status == QLatin1String("active") && s->socket->bytesToWrite() <= 1024 * 1024) {
         if (tIt->currentFileIndex >= tIt->files.size()) {
             closeSendFd(sctx.get());
             sendTlsFrame(s.get(), Protocol::encodeJson(MsgType::TransferComplete, QJsonObject{{QStringLiteral("transfer_id"), transferId}}));
@@ -1078,14 +1261,31 @@ void TransferEngine::pumpNextSendChunk(const QString& transferId) {
         }
 
         const auto& fspec = tIt->files[tIt->currentFileIndex];
+        if (fspec.isDirectory) {
+            sendTlsFrame(s.get(), Protocol::encodeJson(MsgType::FileComplete, QJsonObject{
+                {QStringLiteral("transfer_id"), transferId},
+                {QStringLiteral("index"), tIt->currentFileIndex},
+                {QStringLiteral("sha256"), fspec.sha256},
+                {QStringLiteral("size"), 0},
+                {QStringLiteral("is_dir"), true}
+            }));
+            tIt->currentFileIndex++;
+            sctx->currentFileOffset = 0;
+            tIt->currentFileTransferredBytes = 0;
+            chunksThisPump++;
+            continue;
+        }
+
         if (sctx->fd < 0) {
             sctx->fd = ::open(QFile::encodeName(fspec.localSourcePath).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
             if (sctx->fd < 0) {
                 tIt->status = QStringLiteral("failed");
                 tIt->errorMessage = QStringLiteral("Failed to open source file: ") + fspec.relativePath;
                 sendTlsFrame(s.get(), Protocol::encodeJson(MsgType::TransferCancel, QJsonObject{{QStringLiteral("transfer_id"), transferId}, {QStringLiteral("reason"), tIt->errorMessage}}));
+                m_sendCtxs.remove(transferId);
                 finalizeTransferHistory(*tIt);
                 emit transferFailed(*tIt);
+                pumpTransferQueue();
                 return;
             }
             sctx->currentFileOffset = fspec.resumeOffset;
@@ -1099,8 +1299,11 @@ void TransferEngine::pumpNextSendChunk(const QString& transferId) {
             closeSendFd(sctx.get());
             tIt->status = QStringLiteral("failed");
             tIt->errorMessage = QStringLiteral("Read error on source file");
+            sendTlsFrame(s.get(), Protocol::encodeJson(MsgType::TransferCancel, QJsonObject{{QStringLiteral("transfer_id"), transferId}, {QStringLiteral("reason"), tIt->errorMessage}}));
+            m_sendCtxs.remove(transferId);
             finalizeTransferHistory(*tIt);
             emit transferFailed(*tIt);
+            pumpTransferQueue();
             return;
         }
 
@@ -1277,16 +1480,37 @@ void TransferEngine::handleChunkData(SessionCtx* s, const QByteArray& payload) {
 }
 
 void TransferEngine::handleFileComplete(SessionCtx* s, const QJsonObject& o) {
+    if (!s || s->info.state != QLatin1String("connected"))
+        return;
     const QString tid = o.value(QStringLiteral("transfer_id")).toString();
     const int idx = o.value(QStringLiteral("index")).toInt(-1);
     auto rIt = m_recvCtxs.find(tid);
     auto tIt = m_transfers.find(tid);
     if (rIt == m_recvCtxs.end() || tIt == m_transfers.end()) return;
+    if (tIt->sessionId != s->info.sessionId || tIt->direction != QLatin1String("receive")) return;
     if (idx < 0 || idx >= tIt->files.size()) return;
 
     auto rctx = rIt.value();
     tIt->currentFileIndex = idx;
     auto& fspec = tIt->files[idx];
+
+    // Preserve empty directories & empty nested subdirectories safely (no file bytes or .part needed)
+    if (fspec.isDirectory) {
+        QString dirErr;
+        if (!SafeFs::ensureSafeDirectoryNoSymlinks(m_config->settings().receiveDir, fspec.relativePath, &dirErr)) {
+            closeReceiveFd(rctx.get(), true);
+            m_recvCtxs.remove(tid);
+            tIt->status = QStringLiteral("failed");
+            tIt->errorMessage = dirErr;
+            sendTlsFrame(s, Protocol::encodeJson(MsgType::TransferCancel, QJsonObject{{QStringLiteral("transfer_id"), tid}, {QStringLiteral("reason"), tIt->errorMessage}}));
+            finalizeTransferHistory(*tIt);
+            emit transferFailed(*tIt);
+            return;
+        }
+        fspec.completed = true;
+        rctx->currentFileOffset = 0;
+        return;
+    }
 
     // Handle 0-byte empty file cleanly (no ChunkData was sent)
     if (fspec.size == 0 && rctx->fd < 0) {
@@ -1298,6 +1522,7 @@ void TransferEngine::handleFileComplete(SessionCtx* s, const QJsonObject& o) {
 
     if (rctx->fd < 0 || !rctx->shaCtx || rctx->currentFileOffset != fspec.size) {
         closeReceiveFd(rctx.get(), true);
+        m_recvCtxs.remove(tid);
         tIt->status = QStringLiteral("failed");
         tIt->errorMessage = QStringLiteral("Incomplete file received: ") + fspec.relativePath;
         sendTlsFrame(s, Protocol::encodeJson(MsgType::TransferCancel, QJsonObject{{QStringLiteral("transfer_id"), tid}, {QStringLiteral("reason"), tIt->errorMessage}}));
@@ -1320,6 +1545,7 @@ void TransferEngine::handleFileComplete(SessionCtx* s, const QJsonObject& o) {
         QByteArray(reinterpret_cast<const char*>(digest), static_cast<qsizetype>(dlen)).toHex());
     if (computedHex.compare(fspec.sha256, Qt::CaseInsensitive) != 0) {
         QFile::remove(fspec.partPath);
+        m_recvCtxs.remove(tid);
         tIt->status = QStringLiteral("failed");
         tIt->errorMessage = QStringLiteral("SHA-256 integrity mismatch on ") + fspec.relativePath;
         sendTlsFrame(s, Protocol::encodeJson(MsgType::TransferCancel, QJsonObject{{QStringLiteral("transfer_id"), tid}, {QStringLiteral("reason"), tIt->errorMessage}}));
@@ -1329,6 +1555,8 @@ void TransferEngine::handleFileComplete(SessionCtx* s, const QJsonObject& o) {
     }
 
     finishReceiveFile(rctx.get(), &(*tIt));
+    if (tIt->status == QLatin1String("failed"))
+        m_recvCtxs.remove(tid);
 }
 
 void TransferEngine::finishReceiveFile(ActiveRecvCtx* rctx, TransferState* ts) {
@@ -1365,19 +1593,43 @@ void TransferEngine::finishReceiveFile(ActiveRecvCtx* rctx, TransferState* ts) {
         }
         fspec.finalPath = resolvedDest;
     }
+    fspec.completed = true;
     rctx->currentFileOffset = 0;
 }
 
 void TransferEngine::handleTransferComplete(SessionCtx* s, const QJsonObject& o) {
+    if (!s || s->info.state != QLatin1String("connected"))
+        return;
     const QString tid = o.value(QStringLiteral("transfer_id")).toString();
     auto tIt = m_transfers.find(tid);
-    if (tIt == m_transfers.end()) return;
+    if (tIt == m_transfers.end() || tIt->sessionId != s->info.sessionId)
+        return;
 
     if (tIt->direction == QLatin1String("receive")) {
         if (tIt->status == QLatin1String("active")) {
+            auto rctx = m_recvCtxs.take(tid);
+            bool allVerified = (rctx != nullptr && rctx->fd < 0 && rctx->shaCtx == nullptr && !tIt->files.isEmpty());
+            for (const auto& f : std::as_const(tIt->files)) {
+                if (!f.completed) {
+                    allVerified = false;
+                    break;
+                }
+            }
+            if (!allVerified) {
+                if (rctx)
+                    closeReceiveFd(rctx.get(), true);
+                tIt->status = QStringLiteral("failed");
+                tIt->errorMessage = QStringLiteral("Premature transfer completion rejected: unverified or incomplete file entries");
+                sendTlsFrame(s, Protocol::encodeJson(MsgType::Error, QJsonObject{
+                    {QStringLiteral("code"), QStringLiteral("INTEGRITY_ERROR")},
+                    {QStringLiteral("message"), tIt->errorMessage}
+                }));
+                finalizeTransferHistory(*tIt);
+                emit transferFailed(*tIt);
+                return;
+            }
             tIt->status = QStringLiteral("completed");
             tIt->etaSeconds = 0;
-            m_recvCtxs.remove(tid);
             finalizeTransferHistory(*tIt);
             // Acknowledge verified completion back to sender!
             sendTlsFrame(s, Protocol::encodeJson(MsgType::TransferComplete, QJsonObject{{QStringLiteral("transfer_id"), tid}, {QStringLiteral("verified"), true}}));
@@ -1391,46 +1643,283 @@ void TransferEngine::handleTransferComplete(SessionCtx* s, const QJsonObject& o)
                 closeSendFd(sc.get());
             finalizeTransferHistory(*tIt);
             emit transferCompleted(*tIt);
+            pumpTransferQueue();
         }
     }
+}
+
+bool TransferEngine::pauseTransfer(const QString& transferId) {
+    auto tIt = m_transfers.find(transferId);
+    if (tIt == m_transfers.end() || tIt->status != QLatin1String("active"))
+        return false;
+    tIt->status = QStringLiteral("paused");
+    tIt->speedBytesPerSec = 0.0;
+    tIt->etaSeconds = -1;
+    if (auto scIt = m_sendCtxs.find(transferId); scIt != m_sendCtxs.end() && scIt.value()->throttleTimer) {
+        scIt.value()->throttleTimer->stop();
+    }
+    auto sIt = m_sessions.find(tIt->sessionId);
+    if (sIt != m_sessions.end()) {
+        sendTlsFrame(sIt.value().get(), Protocol::encodeJson(MsgType::TransferPause, QJsonObject{
+            {QStringLiteral("transfer_id"), transferId}
+        }));
+    }
+    emit transferUpdated(*tIt);
+    pumpTransferQueue();
+    return true;
+}
+
+bool TransferEngine::resumeTransfer(const QString& transferId) {
+    auto tIt = m_transfers.find(transferId);
+    if (tIt == m_transfers.end() || tIt->status != QLatin1String("paused"))
+        return false;
+    auto sIt = m_sessions.find(tIt->sessionId);
+    if (sIt == m_sessions.end() || sIt.value()->info.state != QLatin1String("connected"))
+        return false;
+
+    sendTlsFrame(sIt.value().get(), Protocol::encodeJson(MsgType::TransferResume, QJsonObject{
+        {QStringLiteral("transfer_id"), transferId}
+    }));
+
+    if (tIt->direction == QLatin1String("send")) {
+        const int maxConc = qBound(1, m_config->settings().maxConcurrentTransfers, 4);
+        if (countRunningOutgoingTransfers() >= maxConc) {
+            tIt->status = QStringLiteral("queued");
+            if (auto scIt = m_sendCtxs.find(transferId); scIt != m_sendCtxs.end())
+                scIt.value()->queued = true;
+            if (!m_sendQueueOrder.contains(transferId))
+                m_sendQueueOrder.prepend(transferId);
+            emit transferUpdated(*tIt);
+            return true;
+        }
+    }
+
+    tIt->status = QStringLiteral("active");
+    if (auto scIt = m_sendCtxs.find(transferId); scIt != m_sendCtxs.end()) {
+        scIt.value()->queued = false;
+        scIt.value()->speedClock.restart();
+        scIt.value()->lastSpeedMs = 0;
+        scIt.value()->lastSpeedBytes = tIt->transferredBytes;
+    }
+    if (auto rcIt = m_recvCtxs.find(transferId); rcIt != m_recvCtxs.end()) {
+        rcIt.value()->speedClock.restart();
+        rcIt.value()->lastSpeedMs = 0;
+        rcIt.value()->lastSpeedBytes = tIt->transferredBytes;
+    }
+    emit transferUpdated(*tIt);
+    if (tIt->direction == QLatin1String("send"))
+        pumpNextSendChunk(transferId);
+    return true;
+}
+
+void TransferEngine::handleTransferPause(SessionCtx* s, const QJsonObject& o) {
+    const QString tid = o.value(QStringLiteral("transfer_id")).toString();
+    auto tIt = m_transfers.find(tid);
+    if (tIt == m_transfers.end() || tIt->sessionId != s->info.sessionId || tIt->status != QLatin1String("active"))
+        return;
+    tIt->status = QStringLiteral("paused");
+    tIt->speedBytesPerSec = 0.0;
+    tIt->etaSeconds = -1;
+    if (auto scIt = m_sendCtxs.find(tid); scIt != m_sendCtxs.end() && scIt.value()->throttleTimer) {
+        scIt.value()->throttleTimer->stop();
+    }
+    emit transferUpdated(*tIt);
+    pumpTransferQueue();
+}
+
+void TransferEngine::handleTransferResume(SessionCtx* s, const QJsonObject& o) {
+    const QString tid = o.value(QStringLiteral("transfer_id")).toString();
+    auto tIt = m_transfers.find(tid);
+    if (tIt == m_transfers.end() || tIt->sessionId != s->info.sessionId || tIt->status != QLatin1String("paused"))
+        return;
+    if (tIt->direction == QLatin1String("send")) {
+        const int maxConc = qBound(1, m_config->settings().maxConcurrentTransfers, 4);
+        if (countRunningOutgoingTransfers() >= maxConc) {
+            tIt->status = QStringLiteral("queued");
+            if (auto scIt = m_sendCtxs.find(tid); scIt != m_sendCtxs.end())
+                scIt.value()->queued = true;
+            if (!m_sendQueueOrder.contains(tid))
+                m_sendQueueOrder.prepend(tid);
+            emit transferUpdated(*tIt);
+            return;
+        }
+    }
+    tIt->status = QStringLiteral("active");
+    if (auto scIt = m_sendCtxs.find(tid); scIt != m_sendCtxs.end()) {
+        scIt.value()->queued = false;
+        scIt.value()->speedClock.restart();
+        scIt.value()->lastSpeedMs = 0;
+        scIt.value()->lastSpeedBytes = tIt->transferredBytes;
+    }
+    if (auto rcIt = m_recvCtxs.find(tid); rcIt != m_recvCtxs.end()) {
+        rcIt.value()->speedClock.restart();
+        rcIt.value()->lastSpeedMs = 0;
+        rcIt.value()->lastSpeedBytes = tIt->transferredBytes;
+    }
+    emit transferUpdated(*tIt);
+    if (tIt->direction == QLatin1String("send"))
+        pumpNextSendChunk(tid);
 }
 
 void TransferEngine::cancelTransfer(const QString& transferId) {
     auto tIt = m_transfers.find(transferId);
     if (tIt == m_transfers.end()) return;
-    auto sIt = m_sessions.find(tIt->sessionId);
-    if (sIt != m_sessions.end()) {
-        sendTlsFrame(sIt.value().get(), Protocol::encodeJson(MsgType::TransferCancel, QJsonObject{
-            {QStringLiteral("transfer_id"), transferId},
-            {QStringLiteral("reason"), QStringLiteral("Cancelled by user")}
-        }));
+    const bool wasQueued = (tIt->status == QLatin1String("queued"));
+    m_sendQueueOrder.removeAll(transferId);
+
+    if (!wasQueued) {
+        auto sIt = m_sessions.find(tIt->sessionId);
+        if (sIt != m_sessions.end()) {
+            sendTlsFrame(sIt.value().get(), Protocol::encodeJson(MsgType::TransferCancel, QJsonObject{
+                {QStringLiteral("transfer_id"), transferId},
+                {QStringLiteral("reason"), QStringLiteral("Cancelled by user")}
+            }));
+        }
     }
     if (auto sc = m_sendCtxs.take(transferId))
         closeSendFd(sc.get());
     if (auto rc = m_recvCtxs.take(transferId))
-        closeReceiveFd(rc.get(), false); // Keep .part for potential verified resume unless user cleans up
+        closeReceiveFd(rc.get(), true);
+    // Clean up partial .part files on explicit user cancellation (zero leftover partial garbage!)
+    if (tIt->direction == QLatin1String("receive")) {
+        for (const auto& f : std::as_const(tIt->files)) {
+            if (!f.partPath.isEmpty())
+                QFile::remove(f.partPath);
+        }
+    }
     tIt->status = QStringLiteral("cancelled");
+    tIt->speedBytesPerSec = 0.0;
+    tIt->etaSeconds = -1;
     tIt->errorMessage = QStringLiteral("Cancelled");
     finalizeTransferHistory(*tIt);
     emit transferUpdated(*tIt);
+    pumpTransferQueue();
 }
 
-void TransferEngine::handleTransferCancel(SessionCtx* /*s*/, const QJsonObject& o) {
+void TransferEngine::handleTransferCancel(SessionCtx* s, const QJsonObject& o) {
+    if (!s || s->info.state != QLatin1String("connected"))
+        return;
     const QString tid = o.value(QStringLiteral("transfer_id")).toString();
     auto tIt = m_transfers.find(tid);
-    if (tIt == m_transfers.end()) return;
+    if (tIt == m_transfers.end() || tIt->sessionId != s->info.sessionId) return;
+    m_sendQueueOrder.removeAll(tid);
     if (auto sc = m_sendCtxs.take(tid))
         closeSendFd(sc.get());
-    if (auto rc = m_recvCtxs.take(tid))
-        closeReceiveFd(rc.get(), false);
     const QString reason = o.value(QStringLiteral("reason")).toString(QStringLiteral("Cancelled by peer"));
-    tIt->status = reason.contains(QLatin1String("SHA-256")) || reason.contains(QLatin1String("error")) ? QStringLiteral("failed") : QStringLiteral("cancelled");
+    const bool isExplicitCancel = reason.contains(QLatin1String("Cancel"), Qt::CaseInsensitive);
+    if (auto rc = m_recvCtxs.take(tid))
+        closeReceiveFd(rc.get(), isExplicitCancel);
+    if (isExplicitCancel && tIt->direction == QLatin1String("receive")) {
+        for (const auto& f : std::as_const(tIt->files)) {
+            if (!f.partPath.isEmpty())
+                QFile::remove(f.partPath);
+        }
+    }
+    tIt->status = (reason.contains(QLatin1String("SHA-256")) || reason.contains(QLatin1String("error")))
+        ? QStringLiteral("failed")
+        : QStringLiteral("cancelled");
+    tIt->speedBytesPerSec = 0.0;
+    tIt->etaSeconds = -1;
     tIt->errorMessage = reason;
     finalizeTransferHistory(*tIt);
     if (tIt->status == QLatin1String("failed"))
         emit transferFailed(*tIt);
     else
         emit transferUpdated(*tIt);
+    pumpTransferQueue();
+}
+
+bool TransferEngine::findConnectedSessionForPeer(const QString& peerDeviceId, QString* sessionIdOut) const {
+    if (peerDeviceId.isEmpty())
+        return false;
+    for (auto it = m_sessions.constBegin(); it != m_sessions.constEnd(); ++it) {
+        if (it.value()->info.state == QLatin1String("connected") &&
+            it.value()->info.peerDeviceId.compare(peerDeviceId, Qt::CaseInsensitive) == 0) {
+            if (sessionIdOut) *sessionIdOut = it.key();
+            return true;
+        }
+    }
+    return false;
+}
+
+QString TransferEngine::retryTransfer(const QString& transferId, QString* errorOut) {
+    QString peerId, peerFp, peerHost;
+    quint16 peerPort = 0;
+    QStringList srcPaths;
+    bool isText = false;
+
+    auto tIt = m_transfers.find(transferId);
+    if (tIt != m_transfers.end()) {
+        if (tIt->direction != QLatin1String("send")) {
+            if (errorOut) *errorOut = QStringLiteral("Only outgoing transfers can be retried by the sender");
+            return {};
+        }
+        if (tIt->status == QLatin1String("active") || tIt->status == QLatin1String("offered")) {
+            if (errorOut) *errorOut = QStringLiteral("Transfer is already running");
+            return {};
+        }
+        peerId = tIt->peerDeviceId;
+        peerFp = tIt->peerFingerprint;
+        peerHost = tIt->peerHost;
+        peerPort = tIt->peerPort;
+        srcPaths = tIt->sourcePaths;
+        isText = tIt->isTextNote;
+    } else {
+        HistoryEntry h;
+        if (!m_config->findHistoryById(transferId, &h) || h.direction != QLatin1String("send") || h.transport != QLatin1String("nearby")) {
+            if (errorOut) *errorOut = QStringLiteral("Transfer record is unavailable for Nearby retry");
+            return {};
+        }
+        peerId = h.peerId;
+        srcPaths = h.sourcePaths;
+        isText = h.isTextNote;
+        TrustedPeer tp;
+        if (m_config->findTrustedById(peerId, &tp))
+            peerFp = tp.fingerprint;
+    }
+
+    if (srcPaths.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Original source files are no longer staged");
+        return {};
+    }
+    for (const QString& sp : std::as_const(srcPaths)) {
+        if (!QFileInfo::exists(sp)) {
+            if (errorOut) *errorOut = QStringLiteral("Source path no longer exists: ") + sp;
+            return {};
+        }
+    }
+
+    // Case 1: Live authenticated session to this verified peer is still connected -> send immediately!
+    QString liveSid;
+    if (findConnectedSessionForPeer(peerId, &liveSid)) {
+        return sendFiles(liveSid, srcPaths, errorOut, isText);
+    }
+
+    // Case 2: Session dropped -> reconnect ONLY with cryptographically pinned peerDeviceId + peerFingerprint!
+    if (peerHost.isEmpty() || peerPort == 0 || peerId.isEmpty() || peerFp.size() != 64) {
+        if (errorOut) *errorOut = QStringLiteral("Reconnect to the recipient device first (never reconnects without pinned identity)");
+        return {};
+    }
+
+    QList<SafeFileCandidate> previewCands;
+    qint64 previewBytes = 0;
+    QStringList previewNames;
+    if (SafeFs::collectLocalSelection(srcPaths, &previewCands, &previewBytes)) {
+        for (int i = 0; i < qMin<qsizetype>(8, previewCands.size()); ++i)
+            previewNames.append(previewCands[i].relativePath.left(96));
+    }
+    const QString newSid = connectToPeer(peerHost, peerPort, peerId, peerFp, {},
+                                         previewCands.size(), previewBytes, previewNames);
+    if (newSid.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Unable to initiate authenticated reconnection");
+        return {};
+    }
+    auto sIt = m_sessions.find(newSid);
+    if (sIt != m_sessions.end()) {
+        sIt.value()->autoSendPathsOnConfirm = srcPaths;
+        sIt.value()->autoSendIsTextNote = isText;
+    }
+    return newSid;
 }
 
 void TransferEngine::requestFilesFromPeer(const QString& sessionId, const QString& note) {
@@ -1453,6 +1942,8 @@ void TransferEngine::finalizeTransferHistory(const TransferState& ts) {
     HistoryEntry h;
     h.transferId = ts.transferId;
     h.direction = ts.direction;
+    h.transport = QStringLiteral("nearby");
+    h.routeMode = QStringLiteral("Direct TLS 1.3");
     h.peerId = ts.peerDeviceId;
     h.peerName = ts.peerName;
     h.fileSummary = formatFileSummary(ts.files);
@@ -1460,8 +1951,11 @@ void TransferEngine::finalizeTransferHistory(const TransferState& ts) {
     h.totalBytes = ts.totalBytes;
     h.transferredBytes = ts.transferredBytes;
     h.status = ts.status;
+    h.verified = (ts.status == QLatin1String("completed"));
+    h.isTextNote = ts.isTextNote;
     h.sha256 = ts.files.isEmpty() ? QString() : ts.files.first().sha256;
     h.destPath = ts.files.size() == 1 ? ts.files.first().finalPath : ts.primaryDestPath;
+    h.sourcePaths = ts.sourcePaths;
     h.errorMessage = ts.errorMessage;
     h.createdAt = ts.createdAt;
     h.finishedAt = QDateTime::currentSecsSinceEpoch();
@@ -1475,7 +1969,10 @@ void TransferEngine::pruneTerminalTransfers() {
     static constexpr int kMaxRetainedTerminalTransfers = 16;
     QList<QPair<qint64, QString>> terminal;
     for (auto it = m_transfers.constBegin(); it != m_transfers.constEnd(); ++it) {
-        if (it->status != QLatin1String("active") && it->status != QLatin1String("offered")) {
+        if (it->status != QLatin1String("active") &&
+            it->status != QLatin1String("offered") &&
+            it->status != QLatin1String("paused") &&
+            it->status != QLatin1String("queued")) {
             terminal.append(qMakePair(it->createdAt, it.key()));
         }
     }
@@ -1509,20 +2006,36 @@ void TransferEngine::cleanupSession(const QString& sid, bool notifyDisconnect, b
     const bool wasConnected = (s->info.state == QLatin1String("connected"));
     const QString peerName = s->info.peerDisplayName;
 
-    // Interrupt any active transfers belonging to this dropped session (preserving .part for verified resume!)
+    // Interrupt any active/paused/queued transfers belonging to this dropped session (preserving .part for verified resume!)
+    bool interruptedAny = false;
     for (auto tIt = m_transfers.begin(); tIt != m_transfers.end(); ++tIt) {
-        if (tIt->sessionId == sid && (tIt->status == QLatin1String("active") || tIt->status == QLatin1String("offered"))) {
+        if (tIt->sessionId == sid &&
+            (tIt->status == QLatin1String("active") ||
+             tIt->status == QLatin1String("offered") ||
+             tIt->status == QLatin1String("paused") ||
+             tIt->status == QLatin1String("queued"))) {
+            m_sendQueueOrder.removeAll(tIt.key());
             if (auto sc = m_sendCtxs.take(tIt.key()))
                 closeSendFd(sc.get());
             if (auto rc = m_recvCtxs.take(tIt.key()))
                 closeReceiveFd(rc.get(), false);
             tIt->status = QStringLiteral("failed");
+            tIt->speedBytesPerSec = 0.0;
+            tIt->etaSeconds = -1;
             tIt->errorMessage = QStringLiteral("Connection interrupted");
             finalizeTransferHistory(*tIt);
             emit transferFailed(*tIt);
+            interruptedAny = true;
         }
     }
+    if (interruptedAny)
+        pumpTransferQueue();
 
+    if (s->connectTimer) {
+        s->connectTimer->stop();
+        s->connectTimer->deleteLater();
+        s->connectTimer = nullptr;
+    }
     if (s->expiryTimer) {
         s->expiryTimer->stop();
         s->expiryTimer->deleteLater();

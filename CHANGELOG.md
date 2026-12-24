@@ -3,6 +3,21 @@
 All notable changes to ZenDrop are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-24
+
+### Added (Stage 5 — Complete Transfer Functionality & Reliability)
+- **Complete File, Folder, Text & Explicit Clipboard Sharing (`SafeFs`, `AppController`, `SendView`, `RemoteView`, `CliHandler`):**
+  - Preserved empty root/nested directories and `0`-byte files across both Nearby (`ZDRP` v1 `"dir": true` manifest entries) and Remote (`zlib` Deflate ZIP directory entries), scaled manifest support up to `10,000` entries (`2 MiB` `kMaxManifestFrameBytes` strictly scoped to `TransferOffer`/`TransferDecision`), enforced UTF-8 `255`-byte `NAME_MAX` segment validation + UTF-8 codepoint-safe `keep_both` collision naming, and disambiguated duplicate top-level filenames.
+  - Added explicit text note staging (`stageTextNote`, `--text`, `<= 1 MiB` UTF-8, `0600` `O_EXCL | O_NOFOLLOW`) and explicit one-shot clipboard sharing (`stageClipboardText`, `--clipboard`) with zero background clipboard monitoring and zero automatic execution of received files.
+  - Added multi-recipient nearby selection & fan-out (`sendToSelectedRecipients`, multiple `--to` targets) and mandatory explicit overwrite confirmation before `Replace` when destination conflicts exist.
+- **Transfer Queue, Pause/Resume/Cancel/Retry & Searchable SQLite v2 History (`TransferEngine`, `WormholeEngine`, `Config`, `TransfersView`):**
+  - Outgoing `maxConcurrentTransfers` (`1..4`, default `2`) queue with automatic promotion and manual `Start Now`.
+  - Live TLS 1.3 wire `TransferPause` (`0x17`) / `TransferResume` (`0x18`), `.part` cleanup on explicit user `Cancel`, `.part` retention on unexpected network drops with SPKI-fingerprint-pinned prefix-SHA256 `Retry`, and live TCP Transit flow-control `Pause` / `Resume` + honest single-use PAKE `New Code` re-invitation for Magic Wormhole sessions.
+  - Upgraded SQLite history & trust store (`PRAGMA user_version = 2`) with idempotent `ALTER TABLE` migrations (`custom_alias`, `transport`, `route_mode`, `verified`, `is_text_note`, `source_paths_json`), trusted-device local renaming, 24h stale `.part` pruning, and searchable/filterable History UI & CLI.
+- **Event-Driven Connection Reliability & Headless CLI Parity (`Discovery`, `AppController`, `CliHandler`):**
+  - Linux `NETLINK_ROUTE` (`AF_NETLINK`) zero-polling interface monitor (`600 ms` debounce) for seamless Wi-Fi/Ethernet re-binding, `org.freedesktop.login1.Manager` `PrepareForSleep` D-Bus sleep/resume handler, and bounded `12 s` connect timeouts.
+  - Pure headless `QCoreApplication` CLI (`0` GUI/GPU init) covering `remote send`, `remote receive`, `pair [--qr|<uri>]` (terminal Unicode half-block QR), `trust [list|rename|revoke]`, `transfers`, `pause`, `resume`, `cancel`, `retry`, and `history [--filter|--search|--clear]`.
+
 ## [1.1.0-remote] - 2026-12-24
 
 ### Added

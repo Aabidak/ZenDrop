@@ -22,11 +22,15 @@ On first launch, ZenDrop creates a local ECDSA P-256 cryptographic identity (`~/
 
 ## 3. Sending, Requesting & Receiving Files
 
-- **Drag & Drop or Native Pickers:** Drop any files or entire folders into **Send & Session**, or click **+ Files** / **+ Folder**.
+- **Drag & Drop, Native Pickers, Text Notes & Explicit Clipboard:** Drop any files or entire folders (including nested hierarchies, empty files, and empty subdirectories) into **Send Files**, or click **+ Files**, **+ Folder**, **+ Text** (up to `1 MiB` UTF-8), or **+ Clipboard** (one-shot explicit read — ZenDrop **never** monitors your clipboard in the background).
+- **Multiple Recipients & Transfer Queue:** Toggle one or more discovered/connected nearby devices in the **Recipients** bar to fan out a payload across multiple authorized recipients, governed by a bounded outgoing transfer queue (`maxConcurrentTransfers`, default `2`).
+- **Transfer Controls (`Pause`, `Resume`, `Cancel`, `Retry`, `New Code`):**
+  - **Nearby (TLS 1.3):** Supports live wire `Pause` / `Resume`, explicit `Cancel` (which deletes temporary `.part` files), and `Retry` after network interruptions (resuming from the verified `.part` prefix-SHA256 byte offset while strictly verifying the pinned peer ECDSA P-256 SPKI fingerprint).
+  - **Remote (Magic Wormhole):** Supports live TCP flow-control `Pause` / `Resume` while the encrypted Transit pipe is connected. Because Magic Wormhole PAKE codes are strictly single-use by protocol specification, interrupted or cancelled remote sessions offer **New Code** to re-stage the payload and generate a fresh cryptographic invitation code.
 - **Thunar Right-Click Integration:** Right-click any single file, multiple files, or folders in Thunar and select **Send Nearby with ZenDrop** (`zendrop send -- %F` safely handles spaces, Unicode, quotes, and leading-dash filenames).
 - **Bidirectional Sharing & Polite File Requests:** Either connected user can send files or click **Request Files** (which displays a polite banner/notification asking the peer to choose local files — never exposing remote folders).
-- **Conflict Protection:** When receiving a file whose name already exists, choose **Keep both** (default, e.g. `report (1).pdf`), **Skip**, or **Replace**.
-- **Integrity & Resume:** Every byte is encrypted with TLS 1.3 and verified with streaming SHA-256 before moving out of `.zendrop-tmp/` into your Received folder. Interrupted large transfers automatically verify existing partial `.part` hashes on resume.
+- **Conflict Protection:** When receiving a file whose name already exists, choose **Keep both** (default, e.g. `report (1).pdf`), **Skip**, or **Replace** (which requires ticking an explicit overwrite confirmation checkbox when destination conflicts are detected).
+- **Integrity, Trusted Device Renaming & Searchable History:** Every byte is verified end-to-end (`SHA-256` + TLS 1.3 AEAD / NaCl SecretBox) before atomic move out of `.zendrop-tmp/`. Pinned peers in **Trusted Devices** can be given custom local display aliases (`Rename`) or revoked (`Revoke`) at any time, and **Transfers -> History** provides instant search and filtering across Nearby/Remote transport, Direct/Encrypted Relay route, SHA-256 badges, and one-click `Open Folder` / `Copy Text`.
 
 ## 4. Operating States (`ZenDrop On / Off` & Background Receiving)
 

@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QNetworkInterface>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSslSocket>
 #include <QUrl>
 #include <QUuid>
@@ -162,36 +163,116 @@ bool buildZipArchive(const QStringList& localPaths,
     struct InputItem {
         QString absPath;
         QString relArcPath;
+        bool isDir = false;
     };
     QList<InputItem> items;
+    QSet<QString> usedTopNames;
     const bool wrapRoot = localPaths.size() > 1;
+    bool sawAnyValidDir = false;
+    QString singleRootDirName;
+
+    auto disambigTop = [&](const QString& rawName) {
+        if (!usedTopNames.contains(rawName)) {
+            usedTopNames.insert(rawName);
+            return rawName;
+        }
+        const QFileInfo nfi(rawName);
+        const QString b = nfi.completeBaseName().isEmpty() ? rawName : nfi.completeBaseName();
+        const QString e = nfi.completeBaseName().isEmpty() ? QString() : nfi.suffix();
+        for (int i = 1; i <= 9999; ++i) {
+            const QString cand = e.isEmpty() ? QStringLiteral("%1 (%2)").arg(b).arg(i)
+                                             : QStringLiteral("%1 (%2).%3").arg(b).arg(i).arg(e);
+            if (!usedTopNames.contains(cand)) {
+                usedTopNames.insert(cand);
+                return cand;
+            }
+        }
+        return rawName;
+    };
 
     for (const QString& rawP : localPaths) {
         QFileInfo fi(rawP);
         if (!fi.exists() || fi.isSymLink()) continue;
         if (fi.isFile()) {
-            const QString rel = sanitizeRelOrEmpty(fi.fileName());
-            if (!rel.isEmpty())
-                items.append({fi.absoluteFilePath(), rel});
+            QString rel = sanitizeRelOrEmpty(fi.fileName());
+            if (!rel.isEmpty()) {
+                rel = disambigTop(rel);
+                items.append({fi.absoluteFilePath(), rel, false});
+            }
         } else if (fi.isDir()) {
+            sawAnyValidDir = true;
             const QDir baseDir(fi.absoluteFilePath());
-            const QString cleanDirName = sanitizeRelOrEmpty(fi.fileName());
+            QString cleanDirName = sanitizeRelOrEmpty(fi.fileName());
+            if (!cleanDirName.isEmpty())
+                cleanDirName = disambigTop(cleanDirName);
+            if (singleRootDirName.isEmpty())
+                singleRootDirName = cleanDirName;
             const QString prefix = (wrapRoot && !cleanDirName.isEmpty()) ? (cleanDirName + QLatin1Char('/')) : QString();
+
+            int addedInDir = 0;
+            QSet<QString> nonEmptySubDirs;
             QDirIterator it(fi.absoluteFilePath(), QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden,
                             QDirIterator::Subdirectories);
             while (it.hasNext()) {
                 it.next();
                 QFileInfo subFi = it.fileInfo();
                 if (subFi.isSymLink() || !subFi.isFile()) continue;
-                const QString rel = sanitizeRelOrEmpty(prefix + baseDir.relativeFilePath(subFi.absoluteFilePath()));
-                if (!rel.isEmpty())
-                    items.append({subFi.absoluteFilePath(), rel});
+                const QString subRelRaw = baseDir.relativeFilePath(subFi.absoluteFilePath());
+                if (SafeFs::hasSymlinkInChain(baseDir.absolutePath(), subRelRaw)) continue;
+                const QString rel = sanitizeRelOrEmpty(prefix + subRelRaw);
+                if (!rel.isEmpty()) {
+                    items.append({subFi.absoluteFilePath(), rel, false});
+                    ++addedInDir;
+                    QString anc = rel;
+                    while (true) {
+                        const int sl = anc.lastIndexOf(QLatin1Char('/'));
+                        if (sl <= 0) break;
+                        anc = anc.left(sl);
+                        nonEmptySubDirs.insert(anc);
+                    }
+                }
+            }
+
+            // Preserve empty nested subdirectories inside ZIP archive
+            QList<QString> candidateSubDirs;
+            QDirIterator dit(fi.absoluteFilePath(), QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden,
+                             QDirIterator::Subdirectories);
+            while (dit.hasNext()) {
+                dit.next();
+                QFileInfo dFi = dit.fileInfo();
+                if (dFi.isSymLink() || !dFi.isDir()) continue;
+                const QString subRelRaw = baseDir.relativeFilePath(dFi.absoluteFilePath());
+                if (SafeFs::hasSymlinkInChain(baseDir.absolutePath(), subRelRaw)) continue;
+                const QString rel = sanitizeRelOrEmpty(prefix + subRelRaw);
+                if (!rel.isEmpty()) {
+                    candidateSubDirs.append(rel);
+                    QString anc = rel;
+                    while (true) {
+                        const int sl = anc.lastIndexOf(QLatin1Char('/'));
+                        if (sl <= 0) break;
+                        anc = anc.left(sl);
+                        nonEmptySubDirs.insert(anc);
+                    }
+                }
+            }
+            for (const QString& dRel : std::as_const(candidateSubDirs)) {
+                if (!nonEmptySubDirs.contains(dRel)) {
+                    items.append({QString(), dRel + QLatin1Char('/'), true});
+                    ++addedInDir;
+                }
+            }
+            if (addedInDir == 0 && wrapRoot && !cleanDirName.isEmpty()) {
+                items.append({QString(), cleanDirName + QLatin1Char('/'), true});
             }
         }
     }
 
-    if (items.isEmpty()) {
-        if (errOut) *errOut = QStringLiteral("No readable regular files selected for remote sharing");
+    if (items.isEmpty() && !sawAnyValidDir) {
+        if (errOut) *errOut = QStringLiteral("No readable regular files or folders selected for remote sharing");
+        return false;
+    }
+    if (items.size() > SafeFs::kMaxSelectionEntries) {
+        if (errOut) *errOut = QStringLiteral("Remote bundle exceeds 10,000 entries safety limit");
         return false;
     }
 
@@ -221,6 +302,31 @@ bool buildZipArchive(const QStringList& localPaths,
     };
 
     for (const InputItem& item : std::as_const(items)) {
+        if (item.isDir) {
+            if (previewOut && previewOut->size() < 6)
+                previewOut->append(item.relArcPath);
+            ZipEntryRecord rec;
+            rec.nameUtf8 = item.relArcPath.toUtf8();
+            rec.crc = 0;
+            rec.compSize = 0;
+            rec.uncompSize = 0;
+            rec.method = 0;
+            rec.localHeaderOffset = static_cast<quint32>(out.pos());
+            writeU32(0x04034b50U);
+            writeU16(20);
+            writeU16(0x0800U);
+            writeU16(0);
+            writeU16(0);
+            writeU16(0);
+            writeU32(0);
+            writeU32(0);
+            writeU32(0);
+            writeU16(static_cast<quint16>(rec.nameUtf8.size()));
+            writeU16(0);
+            out.write(rec.nameUtf8);
+            central.append(rec);
+            continue;
+        }
         QFile in(item.absPath);
         if (!in.open(QIODevice::ReadOnly)) {
             out.close();
@@ -335,7 +441,9 @@ bool buildZipArchive(const QStringList& localPaths,
     out.flush();
     out.close();
 
-    if (fileCountOut) *fileCountOut = central.size();
+    if (previewOut && previewOut->isEmpty() && !singleRootDirName.isEmpty())
+        previewOut->append(singleRootDirName + QLatin1Char('/'));
+    if (fileCountOut) *fileCountOut = qMax<int>(1, central.size());
     if (rawBytesOut) *rawBytesOut = totalRaw;
     return true;
 }
@@ -354,7 +462,7 @@ bool extractZipSafely(const QString& zipPath,
     const qint64 totalLen = zf.size();
     constexpr qint64 kMaxZipFileBytes = 512LL * 1024 * 1024;
     constexpr qint64 kMaxExtractBytes = 2LL * 1024 * 1024 * 1024;
-    constexpr int kMaxZipEntries = 4096;
+    constexpr int kMaxZipEntries = SafeFs::kMaxSelectionEntries;
     if (totalLen < 22 || totalLen > kMaxZipFileBytes) {
         if (errOut) *errOut = QStringLiteral("Bundle archive size invalid or exceeds 512 MiB limit");
         return false;
@@ -404,7 +512,7 @@ bool extractZipSafely(const QString& zipPath,
             return false;
         }
         if (++entryCount > kMaxZipEntries) {
-            if (errOut) *errOut = QStringLiteral("Archive entry count exceeds 4096-file limit");
+            if (errOut) *errOut = QStringLiteral("Archive entry count exceeds 10,000-entry limit");
             return false;
         }
 
@@ -448,8 +556,19 @@ bool extractZipSafely(const QString& zipPath,
         }
         const QString rawEntryName = QString::fromUtf8(nameBytes);
         pos = nextPos;
-        if (rawEntryName.endsWith(QLatin1Char('/')))
+        if (rawEntryName.endsWith(QLatin1Char('/'))) {
+            const QString rawDir = rawEntryName.chopped(1);
+            if (!rawDir.isEmpty()) {
+                const QString safeDir = sanitizeRelOrEmpty(rawDir);
+                if (safeDir.isEmpty()) {
+                    if (errOut) *errOut = QStringLiteral("Rejected unsafe directory path inside remote bundle");
+                    return false;
+                }
+                if (!SafeFs::ensureSafeDirectoryNoSymlinks(destFolder, safeDir, errOut))
+                    return false;
+            }
             continue;
+        }
 
         const QString safeRel = sanitizeRelOrEmpty(rawEntryName);
         if (safeRel.isEmpty()) {
@@ -552,6 +671,15 @@ bool extractZipSafely(const QString& zipPath,
 
 WormholeEngine::WormholeEngine(ConfigStore* config, QObject* parent)
     : QObject(parent), m_config(config), m_appId(QString::fromLatin1(kDefaultAppId)) {
+    m_mailboxConnectTimer.setSingleShot(true);
+    connect(&m_mailboxConnectTimer, &QTimer::timeout, this, [this]() {
+        if ((m_state == State::ConnectingMailbox || m_state == State::JoiningCode) && !m_wsUpgraded) {
+            transitionToTerminal(State::Failed,
+                                 QStringLiteral("Timed out connecting to rendezvous mailbox server."),
+                                 QStringLiteral("errory"));
+        }
+    });
+
     m_expiryTimer.setSingleShot(true);
     connect(&m_expiryTimer, &QTimer::timeout, this, [this]() {
         if (m_state == State::InvitationReady || m_state == State::ConnectingMailbox) {
@@ -863,10 +991,10 @@ int WormholeEngine::expiryRemainingSec() const {
 }
 
 double WormholeEngine::speedBytesPerSec() const {
-    if (!m_transferClock.isValid() || m_bytesDone <= 0)
+    if (m_paused || !m_transferClock.isValid() || m_bytesDone <= m_speedBaseBytes)
         return 0.0;
     const double sec = static_cast<double>(m_transferClock.elapsed()) / 1000.0;
-    return sec > 0.02 ? (static_cast<double>(m_bytesDone) / sec) : 0.0;
+    return sec > 0.02 ? (static_cast<double>(m_bytesDone - m_speedBaseBytes) / sec) : 0.0;
 }
 
 bool WormholeEngine::prepareSendPayload(const QStringList& localPaths, QString* errorOut) {
@@ -926,7 +1054,7 @@ bool WormholeEngine::prepareSendPayload(const QStringList& localPaths, QString* 
     return true;
 }
 
-bool WormholeEngine::startSendInvitation(const QStringList& localPaths, QString* errorOut) {
+bool WormholeEngine::startSendInvitation(const QStringList& localPaths, QString* errorOut, bool isTextNote) {
     if (!m_config->settings().zendropEnabled) {
         if (errorOut) *errorOut = QStringLiteral("Turn on ZenDrop before creating a remote invitation.");
         return false;
@@ -939,6 +1067,8 @@ bool WormholeEngine::startSendInvitation(const QStringList& localPaths, QString*
     releaseAllResources();
 
     m_isSender = true;
+    m_sourcePaths = localPaths;
+    m_isTextNote = isTextNote;
     m_sessionId = QStringLiteral("rm-") + QString::fromLatin1(randomBytes(6).toHex());
     m_ourSide = QString::fromLatin1(randomBytes(8).toHex());
     if (!prepareSendPayload(localPaths, errorOut)) {
@@ -1040,6 +1170,7 @@ bool WormholeEngine::connectMailboxSocket(const QString& urlStr, QString* errorO
             transitionToTerminal(State::Failed, QStringLiteral("Mailbox connection error: ") + err, QStringLiteral("errory"));
         }
     });
+    m_mailboxConnectTimer.start(12000);
     return true;
 }
 
@@ -1078,6 +1209,7 @@ void WormholeEngine::onWsSocketReadyRead() {
             return;
         }
         m_wsUpgraded = true;
+        m_mailboxConnectTimer.stop();
 
         // Bind session immediately
         QJsonObject bindObj;
@@ -1516,7 +1648,7 @@ void WormholeEngine::handleDecryptedPeerAppJson(const QJsonObject& obj) {
             static constexpr qint64 kMaxRemoteBundleZipBytes = 512LL * 1024 * 1024;
             static constexpr qint64 kMaxRemoteBundleRawBytes = 2LL * 1024 * 1024 * 1024;
             if (cleanDir.isEmpty() || zsz < 0 || zsz > kMaxRemoteBundleZipBytes ||
-                rawSz < 0 || rawSz > kMaxRemoteBundleRawBytes || nFiles > 4096) {
+                rawSz < 0 || rawSz > kMaxRemoteBundleRawBytes || nFiles > SafeFs::kMaxSelectionEntries) {
                 transitionToTerminal(State::Failed, QStringLiteral("Rejected unsafe or oversized remote directory offer."), QStringLiteral("scary"));
                 return;
             }
@@ -1904,6 +2036,8 @@ void WormholeEngine::beginAuthenticatedDataStream() {
     m_shaCtx = EVP_MD_CTX_new();
     EVP_DigestInit_ex(m_shaCtx, EVP_sha256(), nullptr);
     m_bytesDone = 0;
+    m_speedBaseBytes = 0;
+    m_paused = false;
     m_transferClock.start();
     m_state = State::Transferring;
     emit stateChanged();
@@ -1982,10 +2116,10 @@ void WormholeEngine::sendTransitRecord(const QByteArray& plaintext) {
 }
 
 void WormholeEngine::pumpNextSendRecord() {
-    if (!m_winner || !m_winner->socket || m_waitingFinalAck || m_state != State::Transferring)
+    if (m_paused || !m_winner || !m_winner->socket || m_waitingFinalAck || m_state != State::Transferring)
         return;
 
-    while (m_winner && m_winner->socket &&
+    while (!m_paused && m_winner && m_winner->socket &&
            m_winner->socket->bytesToWrite() < kMaxSocketBackpressure &&
            m_streamFile.isOpen() && !m_streamFile.atEnd()) {
         const QByteArray chunk = m_streamFile.read(kTransitChunkBytes);
@@ -2015,9 +2149,10 @@ void WormholeEngine::pumpNextSendRecord() {
 
 void WormholeEngine::onWinningTransitReadyRead() {
     if (!m_winner || !m_winner->socket) return;
+    if (!m_isSender && m_paused) return; // Hold unread ciphertext in bounded TCP receive window during live pause
     m_recordRecvBuf.append(m_winner->socket->readAll());
 
-    while (m_winner && m_recordRecvBuf.size() >= 4) {
+    while ((!m_paused || m_isSender) && m_winner && m_recordRecvBuf.size() >= 4) {
         const quint32 recLen = qFromBigEndian<quint32>(reinterpret_cast<const uchar*>(m_recordRecvBuf.constData()));
         if (recLen < 40 || recLen > (512 * 1024)) {
             transitionToTerminal(State::Failed, QStringLiteral("Invalid or corrupted transit record frame length."), QStringLiteral("scary"));
@@ -2175,6 +2310,35 @@ bool WormholeEngine::finalizeReceivedPayload(QString* finalDestOut, QString* sha
     return true;
 }
 
+bool WormholeEngine::pauseTransfer() {
+    if (m_state != State::Transferring || m_paused || m_waitingFinalAck || !m_winner || !m_winner->socket)
+        return false;
+    m_paused = true;
+    if (!m_isSender)
+        m_winner->socket->setReadBufferSize(65536);
+    m_statusDetail = QStringLiteral("Paused (live %1 stream held)").arg(m_transportMode);
+    emit stateChanged();
+    emit progressUpdated(m_bytesDone, m_bytesTotal, 0.0);
+    return true;
+}
+
+bool WormholeEngine::resumeTransfer() {
+    if (m_state != State::Transferring || !m_paused || !m_winner || !m_winner->socket)
+        return false;
+    m_paused = false;
+    m_speedBaseBytes = m_bytesDone;
+    m_transferClock.restart();
+    m_statusDetail = QStringLiteral("Streaming via %1").arg(m_transportMode);
+    if (!m_isSender) {
+        m_winner->socket->setReadBufferSize(0);
+        onWinningTransitReadyRead();
+    } else {
+        pumpNextSendRecord();
+    }
+    emit stateChanged();
+    return true;
+}
+
 void WormholeEngine::cancelActiveSession() {
     if (!isActive()) {
         releaseAllResources();
@@ -2245,9 +2409,12 @@ void WormholeEngine::wipeSensitiveKeys() {
 }
 
 void WormholeEngine::releaseAllResources() {
+    m_mailboxConnectTimer.stop();
     m_expiryTimer.stop();
     m_relayDelayTimer.stop();
     m_transitTimeoutTimer.stop();
+    m_paused = false;
+    m_speedBaseBytes = 0;
 
     if (m_streamFile.isOpen())
         m_streamFile.close();

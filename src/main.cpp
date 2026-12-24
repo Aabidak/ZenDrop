@@ -300,6 +300,26 @@ int main(int argc, char* argv[]) {
         if (act == QLatin1String("reload_settings")) {
             config.reload();
             controller.applyRuntimeNetworkPolicy();
+        } else if (act == QLatin1String("list_transfers")) {
+            r[QStringLiteral("transfers")] = controller.liveTransfersJson();
+        } else if (act == QLatin1String("pause_transfer")) {
+            r[QStringLiteral("ok")] = controller.pauseTransfer(cmd.value(QStringLiteral("transferId")).toString());
+        } else if (act == QLatin1String("resume_transfer")) {
+            r[QStringLiteral("ok")] = controller.resumeTransfer(cmd.value(QStringLiteral("transferId")).toString());
+        } else if (act == QLatin1String("cancel_transfer")) {
+            const QString tid = cmd.value(QStringLiteral("transferId")).toString();
+            if (tid.isEmpty()) r[QStringLiteral("ok")] = false;
+            else controller.cancelTransfer(tid);
+        } else if (act == QLatin1String("retry_transfer")) {
+            const QString tid = cmd.value(QStringLiteral("transferId")).toString();
+            if (tid.isEmpty()) r[QStringLiteral("ok")] = false;
+            else controller.retryTransfer(tid);
+        } else if (act == QLatin1String("promote_transfer")) {
+            r[QStringLiteral("ok")] = controller.promoteQueuedTransfer(cmd.value(QStringLiteral("transferId")).toString());
+        } else if (act == QLatin1String("pair_info")) {
+            r[QStringLiteral("pairUri")] = controller.pairUri();
+            r[QStringLiteral("localAddress")] = controller.localAddress();
+            r[QStringLiteral("listenPort")] = controller.listenPort();
         } else if (act == QLatin1String("close_window")) {
             if (!controller.requestCloseMainWindowToBackground()) {
                 controller.quitApplication();

@@ -10,6 +10,8 @@
 #include <QJsonDocument>
 #include <QLocalSocket>
 #include <fcntl.h>
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -23,7 +25,12 @@ SingleInstance::~SingleInstance() {
     if (m_server) {
         m_server->close();
         QLocalServer::removeServer(socketName());
+        QFile::remove(tokenFilePath());
         m_server = nullptr;
+    }
+    if (!m_ipcTokenHex.isEmpty()) {
+        OPENSSL_cleanse(m_ipcTokenHex.data(), static_cast<size_t>(m_ipcTokenHex.size()));
+        m_ipcTokenHex.clear();
     }
     if (m_lockFd >= 0) {
         ::flock(m_lockFd, LOCK_UN);
@@ -48,7 +55,42 @@ QString SingleInstance::lockFilePath() {
     return base + QLatin1Char('/') + socketName() + QStringLiteral(".lock");
 }
 
+QString SingleInstance::tokenFilePath() {
+    const QString homeOverride = qEnvironmentVariable("ZENDROP_HOME");
+    QString dataDir;
+    if (!homeOverride.isEmpty()) {
+        dataDir = homeOverride + QStringLiteral("/data");
+    } else {
+        const QString xdgData = qEnvironmentVariable("XDG_DATA_HOME",
+                                                     QDir::homePath() + QStringLiteral("/.local/share"));
+        dataDir = xdgData + QStringLiteral("/zendrop");
+    }
+    return dataDir + QStringLiteral("/ipc.token");
+}
+
+namespace {
+QByteArray readLocalIpcToken() {
+    const QByteArray rawPath = QFile::encodeName(SingleInstance::tokenFilePath());
+    const int fd = ::open(rawPath.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return {};
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::getuid() || st.st_size != 64) {
+        ::close(fd);
+        return {};
+    }
+    char buf[64]{};
+    const ssize_t n = ::read(fd, buf, sizeof(buf));
+    ::close(fd);
+    return (n == 64) ? QByteArray(buf, 64) : QByteArray();
+}
+} // namespace
+
 bool SingleInstance::sendCommand(const QJsonObject& cmd, QJsonObject* responseOut, int timeoutMs) {
+    const QByteArray tok = readLocalIpcToken();
+    if (tok.size() != 64)
+        return false;
+
     QLocalSocket sock;
     sock.connectToServer(socketName());
     QElapsedTimer t;
@@ -62,7 +104,9 @@ bool SingleInstance::sendCommand(const QJsonObject& cmd, QJsonObject* responseOu
     if (sock.state() != QLocalSocket::ConnectedState)
         return false;
 
-    QByteArray wire = QJsonDocument(cmd).toJson(QJsonDocument::Compact);
+    QJsonObject authedCmd = cmd;
+    authedCmd[QStringLiteral("_ipc_token")] = QString::fromLatin1(tok);
+    QByteArray wire = QJsonDocument(authedCmd).toJson(QJsonDocument::Compact);
     wire.append('\n');
     sock.write(wire);
     sock.flush();
@@ -115,6 +159,36 @@ bool SingleInstance::startListening(QString* errorOut) {
         return false;
     }
     m_lockFd = fd;
+
+    // Mint 256-bit CSPRNG local IPC authentication token inside 0700 dataDir (0600, O_NOFOLLOW)
+    const QString tokPath = tokenFilePath();
+    const QString tokParent = tokPath.left(tokPath.lastIndexOf(QLatin1Char('/')));
+    QDir().mkpath(tokParent);
+    ::chmod(QFile::encodeName(tokParent).constData(), 0700);
+    unsigned char rawTok[32]{};
+    if (RAND_bytes(rawTok, sizeof(rawTok)) != 1) {
+        ::flock(m_lockFd, LOCK_UN);
+        ::close(m_lockFd);
+        m_lockFd = -1;
+        if (errorOut) *errorOut = QStringLiteral("CSPRNG failure generating local IPC token");
+        return false;
+    }
+    m_ipcTokenHex = QByteArray(reinterpret_cast<const char*>(rawTok), sizeof(rawTok)).toHex();
+    OPENSSL_cleanse(rawTok, sizeof(rawTok));
+
+    QFile::remove(tokPath);
+    const int tfd = ::open(QFile::encodeName(tokPath).constData(),
+                           O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (tfd < 0 || ::write(tfd, m_ipcTokenHex.constData(), 64) != 64) {
+        if (tfd >= 0) ::close(tfd);
+        ::flock(m_lockFd, LOCK_UN);
+        ::close(m_lockFd);
+        m_lockFd = -1;
+        if (errorOut) *errorOut = QStringLiteral("Cannot write local IPC authentication token");
+        return false;
+    }
+    ::fchmod(tfd, 0600);
+    ::close(tfd);
 
     // Lock is exclusively ours -> any existing socket file is guaranteed stale
     QLocalServer::removeServer(socketName());
@@ -172,6 +246,15 @@ void SingleInstance::onNewConnection() {
             QJsonObject reply{{QStringLiteral("ok"), true}};
             if (doc.isObject()) {
                 const QJsonObject o = doc.object();
+                const QByteArray peerTok = o.value(QStringLiteral("_ipc_token")).toString().toLatin1();
+                if (m_ipcTokenHex.size() != 64 || peerTok.size() != 64 ||
+                    CRYPTO_memcmp(peerTok.constData(), m_ipcTokenHex.constData(), 64) != 0) {
+                    QJsonObject denied{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Unauthorized IPC token")}};
+                    client->write(QJsonDocument(denied).toJson(QJsonDocument::Compact) + "\n");
+                    client->flush();
+                    client->disconnectFromServer();
+                    return;
+                }
                 const QString action = o.value(QStringLiteral("action")).toString();
                 if (action == QLatin1String("ping")) {
                     reply[QStringLiteral("pong")] = true;

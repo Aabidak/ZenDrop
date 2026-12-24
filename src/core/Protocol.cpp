@@ -25,6 +25,8 @@ bool isKnownMsgType(uint8_t t) {
     case MsgType::TransferComplete:
     case MsgType::TransferCancel:
     case MsgType::FileRequest:
+    case MsgType::TransferPause:
+    case MsgType::TransferResume:
     case MsgType::Disconnect:
     case MsgType::Ping:
     case MsgType::Pong:
@@ -79,7 +81,11 @@ Protocol::DecodeStatus Protocol::tryDecodeFrame(QByteArray& buffer, Frame* outFr
 
     const uint32_t len = qFromBigEndian<uint32_t>(reinterpret_cast<const uchar*>(buffer.constData() + 6));
     const MsgType mt = static_cast<MsgType>(rawType);
-    const uint32_t maxAllowed = (mt == MsgType::ChunkData) ? (kMaxChunkFrameBytes + 12) : kMaxControlFrameBytes;
+    const uint32_t maxAllowed = (mt == MsgType::ChunkData)
+        ? (kMaxChunkFrameBytes + 80)
+        : ((mt == MsgType::TransferOffer || mt == MsgType::TransferDecision)
+           ? kMaxManifestFrameBytes
+           : kMaxControlFrameBytes);
     if (len > maxAllowed) {
         if (errorOut) *errorOut = QStringLiteral("Frame exceeds maximum allowed size (%1 bytes)").arg(len);
         return DecodeStatus::OversizedFrame;
@@ -99,7 +105,7 @@ Protocol::DecodeStatus Protocol::tryDecodeFrame(QByteArray& buffer, Frame* outFr
 }
 
 bool Protocol::parseJsonPayload(const QByteArray& payload, QJsonObject* outObj, QString* errorOut) {
-    if (payload.size() > static_cast<qsizetype>(kMaxControlFrameBytes)) {
+    if (payload.size() > static_cast<qsizetype>(kMaxManifestFrameBytes)) {
         if (errorOut) *errorOut = QStringLiteral("Control JSON payload too large");
         return false;
     }

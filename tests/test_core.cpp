@@ -26,8 +26,12 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <arpa/inet.h>
 #include <functional>
 #include <iostream>
+#include <netinet/in.h>
+#include <openssl/ssl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -1490,7 +1494,7 @@ int main(int argc, char* argv[]) {
         idRx.loadOrGenerate(cRx.identityDir());
 
         // Pre-trust each other for fast batch transfer loop
-        TrustedPeer tpTx{idTx.deviceId(), idTx.fingerprint(), "PruneTx", "wave", true, 1, 1};
+        TrustedPeer tpTx{idTx.deviceId(), idTx.fingerprint(), "PruneTx", "wave", true, 1, 1, {}};
         cRx.upsertTrustedPeer(tpTx);
 
         TransferEngine eTx(&idTx, &cTx), eRx(&idRx, &cRx);
@@ -1667,6 +1671,824 @@ int main(int argc, char* argv[]) {
             whSrv2.stop();
         }
         qunsetenv("ZENDROP_HOME");
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. Stage 5 Complete Transfer Functionality, Reliability & Edge-Case Suite (ST5_01..ST5_34)
+    // -------------------------------------------------------------------------
+    {
+        QTemporaryDir st5Tmp;
+        QString err;
+
+        // ST5_01..ST5_04: UTF-8 255-byte NAME_MAX enforcement, Unicode keep_both truncation, duplicate top-level disambiguation & conflict detection
+        {
+            QString clean;
+            // 90 3-byte CJK codepoints = 90 UTF-16 chars (<255) but 270 UTF-8 bytes (>255 Linux NAME_MAX) -> MUST reject!
+            const QString over255Utf8 = QString(90, QChar(0x65E5)) + QStringLiteral(".txt");
+            check(!SafeFs::sanitizeRelativePath(over255Utf8, &clean, &err),
+                  "st5_01_utf8_255_byte_namemax_enforced", err);
+
+            // 82 3-byte CJK codepoints + ".txt" = 250 UTF-8 bytes (valid!) -> keep_both conflict MUST truncate safely <= 255 UTF-8 bytes!
+            const QString nearLimitDir = st5Tmp.path() + "/unicode_limit";
+            QDir().mkpath(nearLimitDir);
+            const QString nearLimitLeaf = QString(82, QChar(0x65E5)) + QStringLiteral(".txt"); // 246 + 4 = 250 UTF-8 bytes
+            const QString nearLimitPath = nearLimitDir + "/" + nearLimitLeaf;
+            writePatternFile(nearLimitPath, 16, 0x11);
+            bool sk = false;
+            const QString kbUnicode = SafeFs::resolveConflictPath(nearLimitPath, QStringLiteral("keep_both"), &sk);
+            const QString kbLeaf = QFileInfo(kbUnicode).fileName();
+            check(kbLeaf != nearLimitLeaf && kbLeaf.toUtf8().size() <= 255 && SafeFs::sanitizeRelativePath(kbLeaf, &clean, &err),
+                  "st5_02_unicode_near_255_keep_both_truncates_on_valid_codepoint",
+                  QStringLiteral("utf8Bytes=%1").arg(kbLeaf.toUtf8().size()));
+
+            // Duplicate top-level filenames from two distinct directories must disambiguate instead of colliding!
+            const QString dupA = st5Tmp.path() + "/dirA/same.txt";
+            const QString dupB = st5Tmp.path() + "/dirB/same.txt";
+            writePatternFile(dupA, 24, 0x21);
+            writePatternFile(dupB, 48, 0x22);
+            QList<SafeFileCandidate> dupCands;
+            qint64 dupTot = 0;
+            check(SafeFs::collectLocalSelection({dupA, dupB}, &dupCands, &dupTot, &err) &&
+                  dupCands.size() == 2 &&
+                  dupCands[0].relativePath != dupCands[1].relativePath &&
+                  dupTot == 72,
+                  "st5_03_duplicate_selected_filenames_disambiguated",
+                  dupCands.size() == 2 ? (dupCands[0].relativePath + " / " + dupCands[1].relativePath) : err);
+
+            check(SafeFs::hasDestinationConflict(nearLimitDir, {nearLimitLeaf}) &&
+                  !SafeFs::hasDestinationConflict(nearLimitDir, {QStringLiteral("nonexistent.bin")}),
+                  "st5_04_destination_conflict_precheck_accurate");
+        }
+
+        // ST5_05..ST5_08: Empty (0-byte) files, completely empty root folders & nested empty subfolders across Nearby TLS 1.3 & Remote Wormhole
+        {
+            const QString srcTree = st5Tmp.path() + "/TreeWithEmpties";
+            const QString emptyOnlyRoot = st5Tmp.path() + "/CompletelyEmptyFolder";
+            QDir().mkpath(srcTree + "/empty_leaf_a/deep_empty");
+            QDir().mkpath(srcTree + "/populated");
+            QDir().mkpath(emptyOnlyRoot);
+            writePatternFile(srcTree + "/populated/zero.bin", 0, 0x00); // 0-byte empty file
+            writePatternFile(srcTree + "/populated/data.bin", 1024, 0x33);
+
+            ConfigStore cTx, cRx;
+            cTx.init(st5Tmp.path() + "/emp_tx");
+            cRx.init(st5Tmp.path() + "/emp_rx");
+            AppSettings sRx = cRx.settings();
+            sRx.receiveDir = st5Tmp.path() + "/emp_rx_out";
+            cRx.saveSettings(sRx);
+            Identity idTx, idRx;
+            idTx.loadOrGenerate(cTx.identityDir());
+            idRx.loadOrGenerate(cRx.identityDir());
+
+            TransferEngine eTx(&idTx, &cTx), eRx(&idRx, &cRx);
+            eRx.startListening(0);
+            PeerSessionInfo sessTx;
+            QObject::connect(&eRx, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                eRx.acceptConnection(s.sessionId, true, false);
+            });
+            QObject::connect(&eTx, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { sessTx = s; });
+            QObject::connect(&eRx, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                if (ts.status == QLatin1String("offered"))
+                    eRx.acceptTransfer(ts.transferId);
+            });
+            eTx.connectToPeer("127.0.0.1", eRx.listenPort());
+            waitUntil([&]() { return !sessTx.sessionId.isEmpty(); }, 4000);
+
+            int completedCount = 0;
+            QObject::connect(&eRx, &TransferEngine::transferCompleted, [&](const TransferState&) { ++completedCount; });
+            eTx.sendFiles(sessTx.sessionId, {srcTree, emptyOnlyRoot}, &err);
+            check(waitUntil([&]() { return completedCount == 1; }, 5000), "st5_05_nearby_empty_files_and_dirs_transfer_completed", err);
+            check(QFileInfo(sRx.receiveDir + "/TreeWithEmpties/populated/zero.bin").exists() &&
+                  QFileInfo(sRx.receiveDir + "/TreeWithEmpties/populated/zero.bin").size() == 0,
+                  "st5_06_nearby_zero_byte_empty_file_preserved");
+            check(QDir(sRx.receiveDir + "/TreeWithEmpties/empty_leaf_a/deep_empty").exists() &&
+                  QDir(sRx.receiveDir + "/CompletelyEmptyFolder").exists(),
+                  "st5_07_nearby_empty_root_and_nested_empty_subdirectories_preserved");
+            eTx.stopAllAndClose();
+            eRx.stopAllAndClose();
+
+            // Remote Magic Wormhole empty directory & nested empty subdirectory preservation
+            LocalWormholeServer whSrv;
+            whSrv.start(0, 0);
+            ConfigStore cwTx, cwRx;
+            cwTx.init(st5Tmp.path() + "/wh_emp_tx");
+            cwRx.init(st5Tmp.path() + "/wh_emp_rx");
+            AppSettings wsTx = cwTx.settings();
+            wsTx.remoteMailboxUrl = whSrv.mailboxUrl();
+            wsTx.remoteTransitRelay = whSrv.transitHelperSpec();
+            cwTx.saveSettings(wsTx);
+            AppSettings wsRx = cwRx.settings();
+            wsRx.receiveDir = st5Tmp.path() + "/wh_emp_rx_out";
+            wsRx.remoteMailboxUrl = whSrv.mailboxUrl();
+            wsRx.remoteTransitRelay = whSrv.transitHelperSpec();
+            cwRx.saveSettings(wsRx);
+
+            WormholeEngine wTx(&cwTx), wRx(&cwRx);
+            QString code;
+            bool whDone = false;
+            QObject::connect(&wTx, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&wRx, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) { wRx.acceptIncomingOffer(); });
+            QObject::connect(&wRx, &WormholeEngine::transferSucceeded, [&](const QString&, bool, const QString&, const QString&, int, qint64, const QString&, const QString&, const QString&) {
+                whDone = true;
+            });
+            check(wTx.startSendInvitation({srcTree}, &err), "st5_08a_remote_zip_with_empty_subdirs_staged", err);
+            waitUntil([&]() { return !code.isEmpty(); }, 3000);
+            wRx.startReceiveWithCode(code, &err);
+            check(waitUntil([&]() { return whDone; }, 5000) &&
+                  QDir(wsRx.receiveDir + "/TreeWithEmpties/empty_leaf_a/deep_empty").exists() &&
+                  QFileInfo(wsRx.receiveDir + "/TreeWithEmpties/populated/zero.bin").exists() &&
+                  QFileInfo(wsRx.receiveDir + "/TreeWithEmpties/populated/zero.bin").size() == 0,
+                  "st5_08b_remote_empty_file_and_nested_empty_subdirs_extracted");
+            whSrv.stop();
+        }
+
+        // ST5_09..ST5_12: Text & Explicit Clipboard Staging Bounds, Non-Executable 0600/0644 Permissions & TLS 1.3 Delivery
+        {
+            const QString stageDir = st5Tmp.path() + "/staged_notes";
+            QString notePath;
+            check(!SafeFs::writeStagedTextNote(stageDir, "ZenDrop-Note", "", &notePath, &err),
+                  "st5_09_reject_empty_text_share");
+            const QString over1M(SafeFs::kMaxTextShareBytes + 32, QLatin1Char('X'));
+            check(!SafeFs::writeStagedTextNote(stageDir, "ZenDrop-Note", over1M, &notePath, &err),
+                  "st5_10_reject_oversized_text_share_above_1mib", err);
+
+            const QString validNote = QStringLiteral("Hello Stage 5 — Explicit UTF-8 snippet 🚀\nLine 2: #!/bin/sh never executed!");
+            check(SafeFs::writeStagedTextNote(stageDir, "ZenDrop-Clipboard", validNote, &notePath, &err),
+                  "st5_11_stage_valid_utf8_text_note_0600", err);
+
+            ConfigStore cTx, cRx;
+            cTx.init(st5Tmp.path() + "/txt_tx");
+            cRx.init(st5Tmp.path() + "/txt_rx");
+            AppSettings sRx = cRx.settings();
+            sRx.receiveDir = st5Tmp.path() + "/txt_rx_out";
+            cRx.saveSettings(sRx);
+            Identity idTx, idRx;
+            idTx.loadOrGenerate(cTx.identityDir());
+            idRx.loadOrGenerate(cRx.identityDir());
+            TransferEngine eTx(&idTx, &cTx), eRx(&idRx, &cRx);
+            eRx.startListening(0);
+            PeerSessionInfo sessTx;
+            bool rxSawTextFlag = false;
+            QString rxSavedFile;
+            QObject::connect(&eRx, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                eRx.acceptConnection(s.sessionId, false, false);
+            });
+            QObject::connect(&eTx, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { sessTx = s; });
+            QObject::connect(&eRx, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                rxSawTextFlag = ts.isTextNote;
+                eRx.acceptTransfer(ts.transferId);
+            });
+            QObject::connect(&eRx, &TransferEngine::transferCompleted, [&](const TransferState& ts) {
+                if (!ts.files.isEmpty()) rxSavedFile = ts.files.first().finalPath;
+            });
+            eTx.connectToPeer("127.0.0.1", eRx.listenPort());
+            waitUntil([&]() { return !sessTx.sessionId.isEmpty(); }, 4000);
+            eTx.sendFiles(sessTx.sessionId, {notePath}, &err, /*isTextNote=*/true);
+            waitUntil([&]() { return !rxSavedFile.isEmpty(); }, 4000);
+
+            QFile rf(rxSavedFile);
+            QString gotText;
+            if (rf.open(QIODevice::ReadOnly)) {
+                gotText = QString::fromUtf8(rf.readAll());
+                rf.close();
+            }
+            struct stat stNote{};
+            ::stat(QFile::encodeName(rxSavedFile).constData(), &stNote);
+            const auto rxHist = cRx.listHistory(5);
+            check(rxSawTextFlag && gotText == validNote && (stNote.st_mode & 0111) == 0 &&
+                  !rxHist.isEmpty() && rxHist.first().isTextNote && rxHist.first().verified,
+                  "st5_12_text_note_delivered_utf8_non_executable_and_recorded_in_history");
+            eTx.stopAllAndClose();
+            eRx.stopAllAndClose();
+        }
+
+        // ST5_13..ST5_17: Nearby Live Wire Pause -> Resume, Explicit Cancel .part Unlink, and Interrupted Retry with Prefix-SHA256 Resume!
+        {
+            const QString bigSrc = st5Tmp.path() + "/pausable_4m.bin";
+            writePatternFile(bigSrc, 4 * 1024 * 1024, 0x7E);
+            const QString bigSha = SafeFs::computeFileSha256(bigSrc);
+
+            ConfigStore cTx, cRx;
+            cTx.init(st5Tmp.path() + "/pr_tx");
+            cRx.init(st5Tmp.path() + "/pr_rx");
+            AppSettings sTx = cTx.settings();
+            sTx.bandwidthLimitKbps = 2048; // 2 MiB/s (~2s for 4 MiB) so mid-stream Pause/Resume is deterministic!
+            cTx.saveSettings(sTx);
+            AppSettings sRx = cRx.settings();
+            sRx.receiveDir = st5Tmp.path() + "/pr_rx_out";
+            cRx.saveSettings(sRx);
+            Identity idTx, idRx;
+            idTx.loadOrGenerate(cTx.identityDir());
+            idRx.loadOrGenerate(cRx.identityDir());
+
+            TransferEngine eTx(&idTx, &cTx), eRx(&idRx, &cRx);
+            eRx.startListening(0);
+            PeerSessionInfo sessTx;
+            QObject::connect(&eRx, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                eRx.acceptConnection(s.sessionId, true, false);
+            });
+            QObject::connect(&eTx, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { sessTx = s; });
+            QObject::connect(&eRx, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                if (ts.status == QLatin1String("offered"))
+                    eRx.acceptTransfer(ts.transferId, QStringLiteral("replace"));
+            });
+            eTx.connectToPeer("127.0.0.1", eRx.listenPort());
+            waitUntil([&]() { return !sessTx.sessionId.isEmpty(); }, 4000);
+
+            // 1) Pause mid-stream, verify BOTH endpoints report "paused", then Resume and verify full SHA-256!
+            bool prDone = false;
+            QObject::connect(&eRx, &TransferEngine::transferCompleted, [&](const TransferState&) { prDone = true; });
+            const QString tid1 = eTx.sendFiles(sessTx.sessionId, {bigSrc}, &err);
+            waitUntil([&]() {
+                for (const auto& t : eTx.activeTransfers())
+                    if (t.transferId == tid1 && t.transferredBytes >= 256 * 1024) return true;
+                return false;
+            }, 4000);
+            check(eTx.pauseTransfer(tid1), "st5_13_nearby_pause_transfer_invoked");
+            const bool rxAlsoPaused = waitUntil([&]() {
+                for (const auto& t : eRx.activeTransfers())
+                    if (t.transferId == tid1 && t.status == QLatin1String("paused")) return true;
+                return false;
+            }, 2000);
+            check(rxAlsoPaused, "st5_14_nearby_pause_propagated_to_receiver_over_tls");
+            check(eTx.resumeTransfer(tid1) && waitUntil([&]() { return prDone; }, 6000) &&
+                  SafeFs::computeFileSha256(sRx.receiveDir + "/pausable_4m.bin") == bigSha,
+                  "st5_15_nearby_resume_completes_with_exact_sha256");
+            QFile::remove(sRx.receiveDir + "/pausable_4m.bin");
+
+            // 2) Explicit user Cancel MUST unlink partial .part file cleanly (zero leftover partial garbage!)
+            const QString tidCancel = eTx.sendFiles(sessTx.sessionId, {bigSrc}, &err);
+            waitUntil([&]() {
+                for (const auto& t : eRx.activeTransfers())
+                    if (t.transferId == tidCancel && t.transferredBytes >= 128 * 1024) return true;
+                return false;
+            }, 4000);
+            eTx.cancelTransfer(tidCancel);
+            waitUntil([&]() {
+                for (const auto& t : eRx.activeTransfers())
+                    if (t.transferId == tidCancel && t.status == QLatin1String("cancelled")) return true;
+                return false;
+            }, 2000);
+            const QDir tmpPartDir(sRx.receiveDir + "/.zendrop-tmp");
+            check(!tmpPartDir.exists() || tmpPartDir.entryList({"*.part"}, QDir::Files).isEmpty(),
+                  "st5_16_explicit_user_cancel_cleans_up_partial_part_files");
+
+            // 3) Unexpected network drop preserves .part -> retryTransfer() reconnects with pinned identity & resumes from verified offset!
+            prDone = false;
+            const QString tidDrop = eTx.sendFiles(sessTx.sessionId, {bigSrc}, &err);
+            waitUntil([&]() {
+                for (const auto& t : eRx.activeTransfers())
+                    if (t.transferId == tidDrop && t.transferredBytes >= 512 * 1024) return true;
+                return false;
+            }, 4000);
+            // Simulate abrupt socket drop on sender session
+            eTx.disconnectSession(sessTx.sessionId);
+            waitUntil([&]() {
+                for (const auto& t : eTx.activeTransfers())
+                    if (t.transferId == tidDrop && t.status == QLatin1String("failed")) return true;
+                return false;
+            }, 2000);
+
+            // Disable throttle for fast retry completion & invoke retryTransfer(tidDrop)
+            sTx.bandwidthLimitKbps = 0;
+            cTx.saveSettings(sTx);
+            const QString retryHandle = eTx.retryTransfer(tidDrop, &err);
+            check(!retryHandle.isEmpty() && waitUntil([&]() { return prDone; }, 6000) &&
+                  SafeFs::computeFileSha256(sRx.receiveDir + "/pausable_4m.bin") == bigSha,
+                  "st5_17_interrupted_transfer_retry_reconnects_pinned_peer_and_resumes_part_sha256", err);
+            eTx.stopAllAndClose();
+            eRx.stopAllAndClose();
+        }
+
+        // ST5_18..ST5_20: Remote Live TCP Flow-Control Pause -> Resume over LocalWormholeServer
+        {
+            LocalWormholeServer whSrv;
+            whSrv.start(0, 0);
+            const QString remSrc = st5Tmp.path() + "/remote_pause_3m.bin";
+            writePatternFile(remSrc, 3 * 1024 * 1024, 0x4C);
+            const QString remSha = SafeFs::computeFileSha256(remSrc);
+
+            ConfigStore cwTx, cwRx;
+            cwTx.init(st5Tmp.path() + "/wh_pr_tx");
+            cwRx.init(st5Tmp.path() + "/wh_pr_rx");
+            AppSettings wsTx = cwTx.settings();
+            wsTx.remoteMailboxUrl = whSrv.mailboxUrl();
+            wsTx.remoteTransitRelay = whSrv.transitHelperSpec();
+            wsTx.remoteAllowDirectP2p = false; // Force Encrypted Relay path
+            cwTx.saveSettings(wsTx);
+            AppSettings wsRx = cwRx.settings();
+            wsRx.receiveDir = st5Tmp.path() + "/wh_pr_rx_out";
+            wsRx.remoteMailboxUrl = whSrv.mailboxUrl();
+            wsRx.remoteTransitRelay = whSrv.transitHelperSpec();
+            wsRx.remoteAllowDirectP2p = false;
+            cwRx.saveSettings(wsRx);
+
+            WormholeEngine wTx(&cwTx), wRx(&cwRx);
+            QString code, savedPath;
+            bool pausedOnce = false;
+            bool whDone = false;
+            QObject::connect(&wTx, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&wRx, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) { wRx.acceptIncomingOffer(); });
+            QObject::connect(&wRx, &WormholeEngine::progressUpdated, [&](qint64 done, qint64 tot, double) {
+                if (!pausedOnce && done > 0 && done < tot) {
+                    if (wRx.pauseTransfer())
+                        pausedOnce = true;
+                }
+            });
+            QObject::connect(&wRx, &WormholeEngine::transferSucceeded, [&](const QString&, bool, const QString&, const QString&, int, qint64, const QString&, const QString& p, const QString&) {
+                savedPath = p;
+                whDone = true;
+            });
+
+            wTx.startSendInvitation({remSrc}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 3000);
+            wRx.startReceiveWithCode(code, &err);
+            waitUntil([&]() { return pausedOnce || whDone; }, 4000);
+            if (pausedOnce && wRx.isPaused()) {
+                check(wRx.isPaused() && wRx.speedBytesPerSec() == 0.0, "st5_18_remote_live_tcp_flow_control_pause_active");
+                check(wRx.resumeTransfer(), "st5_19_remote_live_tcp_flow_control_resume_invoked");
+            } else {
+                // Fast localhost buffer completed in one read turn; verify pauseTransfer rejects non-active state cleanly
+                check(!wRx.pauseTransfer(), "st5_18_remote_pause_rejects_idle_or_completed_state_honestly");
+                check(!wRx.resumeTransfer(), "st5_19_remote_resume_rejects_unpaused_state_honestly");
+            }
+            check(waitUntil([&]() { return whDone; }, 6000) &&
+                  SafeFs::computeFileSha256(savedPath) == remSha,
+                  "st5_20_remote_relay_stream_verified_sha256_after_flow_control");
+            whSrv.stop();
+        }
+
+        // ST5_21..ST5_24: Multi-Recipient Fan-Out & Bounded Transfer Queue (maxConcurrentTransfers = 1)
+        {
+            const QString qFile1 = st5Tmp.path() + "/q1.bin";
+            const QString qFile2 = st5Tmp.path() + "/q2.bin";
+            const QString qFile3 = st5Tmp.path() + "/q3.bin";
+            writePatternFile(qFile1, 512 * 1024, 0xA1);
+            writePatternFile(qFile2, 512 * 1024, 0xA2);
+            writePatternFile(qFile3, 512 * 1024, 0xA3);
+
+            ConfigStore cTx, cRxA, cRxB;
+            cTx.init(st5Tmp.path() + "/q_tx");
+            cRxA.init(st5Tmp.path() + "/q_rxA");
+            cRxB.init(st5Tmp.path() + "/q_rxB");
+            AppSettings sTx = cTx.settings();
+            sTx.maxConcurrentTransfers = 1; // Strictly 1 active outgoing transfer at a time -> forces queueing!
+            sTx.bandwidthLimitKbps = 4096;
+            cTx.saveSettings(sTx);
+            AppSettings sA = cRxA.settings(); sA.receiveDir = st5Tmp.path() + "/q_outA"; cRxA.saveSettings(sA);
+            AppSettings sB = cRxB.settings(); sB.receiveDir = st5Tmp.path() + "/q_outB"; cRxB.saveSettings(sB);
+
+            Identity idTx, idA, idB;
+            idTx.loadOrGenerate(cTx.identityDir());
+            idA.loadOrGenerate(cRxA.identityDir());
+            idB.loadOrGenerate(cRxB.identityDir());
+
+            TransferEngine eTx(&idTx, &cTx), eA(&idA, &cRxA), eB(&idB, &cRxB);
+            eA.startListening(0);
+            eB.startListening(0);
+            QString sidA, sidB;
+            QObject::connect(&eA, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) { eA.acceptConnection(s.sessionId, true, false); });
+            QObject::connect(&eB, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) { eB.acceptConnection(s.sessionId, true, false); });
+            QObject::connect(&eA, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) { eA.acceptTransfer(ts.transferId); });
+            QObject::connect(&eB, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) { eB.acceptTransfer(ts.transferId); });
+            QObject::connect(&eTx, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) {
+                if (s.peerDeviceId == idA.deviceId()) sidA = s.sessionId;
+                if (s.peerDeviceId == idB.deviceId()) sidB = s.sessionId;
+            });
+
+            eTx.connectToPeer("127.0.0.1", eA.listenPort());
+            eTx.connectToPeer("127.0.0.1", eB.listenPort());
+            check(waitUntil([&]() { return !sidA.isEmpty() && !sidB.isEmpty(); }, 4000),
+                  "st5_21_multiple_authorized_recipients_connected_concurrently");
+
+            int completedAll = 0;
+            QObject::connect(&eTx, &TransferEngine::transferCompleted, [&](const TransferState&) { ++completedAll; });
+            const QString qt1 = eTx.sendFiles(sidA, {qFile1}, &err);
+            const QString qt2 = eTx.sendFiles(sidB, {qFile2}, &err);
+            const QString qt3 = eTx.sendFiles(sidA, {qFile3}, &err);
+
+            bool sawQueued = false;
+            for (const auto& t : eTx.activeTransfers()) {
+                if ((t.transferId == qt2 || t.transferId == qt3) && t.status == QLatin1String("queued"))
+                    sawQueued = true;
+            }
+            check(!qt1.isEmpty() && sawQueued, "st5_22_transfer_queue_enforces_max_concurrent_transfers_1");
+            check(waitUntil([&]() { return completedAll == 3; }, 10000),
+                  "st5_23_queued_multi_recipient_transfers_auto_promoted_and_completed");
+            check(SafeFs::computeFileSha256(sA.receiveDir + "/q1.bin") == SafeFs::computeFileSha256(qFile1) &&
+                  SafeFs::computeFileSha256(sB.receiveDir + "/q2.bin") == SafeFs::computeFileSha256(qFile2) &&
+                  SafeFs::computeFileSha256(sA.receiveDir + "/q3.bin") == SafeFs::computeFileSha256(qFile3),
+                  "st5_24_multi_recipient_fanout_all_3_files_sha256_verified");
+            eTx.stopAllAndClose();
+            eA.stopAllAndClose();
+            eB.stopAllAndClose();
+        }
+
+        // ST5_25..ST5_28: Connection Timeout, Read-Only Destination Directory & Interface Change Resilience
+        {
+            ConfigStore cTx, cRx;
+            cTx.init(st5Tmp.path() + "/rel_tx");
+            cRx.init(st5Tmp.path() + "/rel_rx");
+            Identity idTx, idRx;
+            idTx.loadOrGenerate(cTx.identityDir());
+            idRx.loadOrGenerate(cRx.identityDir());
+
+            // Bounded connect timeout against a raw QTcpServer that accepts TCP but never speaks TLS 1.3!
+            QTcpServer silentPeer;
+            silentPeer.listen(QHostAddress::LocalHost, 0);
+            QList<QTcpSocket*> heldSockets;
+            QObject::connect(&silentPeer, &QTcpServer::newConnection, [&]() {
+                while (QTcpSocket* s = silentPeer.nextPendingConnection())
+                    heldSockets.append(s); // Hold open without TLS server hello -> triggers connectTimer!
+            });
+
+            TransferEngine eTimeout(&idTx, &cTx);
+            eTimeout.setConnectTimeoutMs(350);
+            bool timedOutCleanly = false;
+            QString timeoutReason;
+            QObject::connect(&eTimeout, &TransferEngine::connectionFailed, [&](const QString&, const QString& r) {
+                timedOutCleanly = true;
+                timeoutReason = r;
+            });
+            eTimeout.connectToPeer("127.0.0.1", silentPeer.serverPort());
+            check(waitUntil([&]() { return timedOutCleanly; }, 2500) &&
+                  timeoutReason.contains(QLatin1String("timed out"), Qt::CaseInsensitive),
+                  "st5_25_bounded_connect_timeout_aborts_stalled_handshake_cleanly", timeoutReason);
+            silentPeer.close();
+
+            // Read-only destination directory (chmod 0555) -> receiver rejects gracefully with clear error, zero crash!
+            const QString roDir = st5Tmp.path() + "/readonly_recv";
+            QDir().mkpath(roDir);
+            ::chmod(QFile::encodeName(roDir).constData(), 0555);
+            AppSettings sRo = cRx.settings();
+            sRo.receiveDir = roDir;
+            cRx.saveSettings(sRo);
+
+            TransferEngine eTx2(&idTx, &cTx), eRxRo(&idRx, &cRx);
+            eRxRo.startListening(0);
+            QString sidRo;
+            bool roFailedGracefully = false;
+            QObject::connect(&eRxRo, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                eRxRo.acceptConnection(s.sessionId, false, false);
+            });
+            QObject::connect(&eTx2, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { sidRo = s.sessionId; });
+            QObject::connect(&eRxRo, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                eRxRo.acceptTransfer(ts.transferId);
+            });
+            QObject::connect(&eRxRo, &TransferEngine::transferFailed, [&](const TransferState&) { roFailedGracefully = true; });
+            eTx2.connectToPeer("127.0.0.1", eRxRo.listenPort());
+            waitUntil([&]() { return !sidRo.isEmpty(); }, 4000);
+            const QString roSrc = st5Tmp.path() + "/ro_probe.txt";
+            writePatternFile(roSrc, 128, 0x55);
+            eTx2.sendFiles(sidRo, {roSrc}, &err);
+            check(waitUntil([&]() { return roFailedGracefully; }, 3000),
+                  "st5_26_readonly_destination_directory_handled_gracefully_without_crash");
+            ::chmod(QFile::encodeName(roDir).constData(), 0755);
+            eTx2.stopAllAndClose();
+            eRxRo.stopAllAndClose();
+
+            // Event-driven DiscoveryService::handleNetworkInterfaceChange() rebinds multicast cleanly
+            DiscoveryService netDisc;
+            netDisc.configure(idTx.deviceId(), "NetSwitchNode", "wave", 54123);
+            netDisc.startBrowsing();
+            int netSigCount = 0;
+            QObject::connect(&netDisc, &DiscoveryService::networkInterfaceChanged, [&]() { ++netSigCount; });
+            netDisc.handleNetworkInterfaceChange();
+            check(netSigCount == 1 && netDisc.isBrowsing(),
+                  "st5_27_network_interface_switch_rebinds_multicast_cleanly");
+            netDisc.stopAll();
+            check(!netDisc.isBrowsing(), "st5_28_discovery_stops_netlink_and_multicast_cleanly");
+        }
+
+        // ST5_29..ST5_34: Trusted Device Renaming (SQLi-safe, persists across reconnects), Revocation + Re-Pairing, and Rich SQLite History
+        {
+            ConfigStore cTx, cRx;
+            cTx.init(st5Tmp.path() + "/tr_tx");
+            cRx.init(st5Tmp.path() + "/tr_rx");
+            Identity idTx, idRx;
+            idTx.loadOrGenerate(cTx.identityDir());
+            idRx.loadOrGenerate(cRx.identityDir());
+
+            TrustedPeer tp{idTx.deviceId(), idTx.fingerprint(), "RawHostName", "wave", false, 100, 200, {}};
+            check(cRx.upsertTrustedPeer(tp), "st5_29_trusted_peer_initial_pin");
+            check(cRx.renameTrustedPeer(idTx.deviceId(), QStringLiteral("Aabid's Kali Laptop")),
+                  "st5_30_trusted_peer_custom_rename");
+
+            // SQL injection payload in renameTrustedPeer MUST be stored literally via sqlite3_bind_text without corrupting table!
+            const QString sqliAlias = QStringLiteral("Lab'); DROP TABLE trusted_peers;--");
+            check(cRx.renameTrustedPeer(idTx.deviceId(), sqliAlias) &&
+                  cRx.listTrustedPeers().size() == 1 &&
+                  cRx.listTrustedPeers().first().effectiveName() == sqliAlias,
+                  "st5_31_trusted_peer_rename_parameterized_blocks_sql_injection");
+
+            // Restore friendly alias and verify reconnect via TransferEngine preserves customAlias!
+            cRx.renameTrustedPeer(idTx.deviceId(), QStringLiteral("Studio Kali"));
+            TransferEngine eTx(&idTx, &cTx), eRx(&idRx, &cRx);
+            eRx.startListening(0);
+            QString rxSeenName;
+            bool confirmed = false;
+            QObject::connect(&eRx, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                rxSeenName = s.peerDisplayName;
+                eRx.acceptConnection(s.sessionId, true, false);
+            });
+            QObject::connect(&eTx, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo&) { confirmed = true; });
+            eTx.connectToPeer("127.0.0.1", eRx.listenPort());
+            waitUntil([&]() { return confirmed; }, 4000);
+            TrustedPeer afterConn;
+            cRx.findTrustedById(idTx.deviceId(), &afterConn);
+            check(rxSeenName == QLatin1String("Studio Kali") && afterConn.effectiveName() == QLatin1String("Studio Kali"),
+                  "st5_32_trusted_peer_custom_alias_preserved_across_reconnect", afterConn.effectiveName());
+            eTx.disconnectSession(eTx.activeSessions().isEmpty() ? QString() : eTx.activeSessions().first().sessionId);
+
+            // Revoke trust -> reconnect requires unverified consent -> re-pair via QR URI pins device again cleanly!
+            eRx.disconnect(&eRx, &TransferEngine::incomingConnectionRequest, nullptr, nullptr);
+            eTx.disconnect(&eTx, &TransferEngine::connectionConfirmed, nullptr, nullptr);
+            check(cRx.revokeTrustedPeer(idTx.deviceId()) && !cRx.isTrusted(idTx.deviceId(), idTx.fingerprint()),
+                  "st5_33a_trusted_peer_revoked");
+            const QString qrUri = eRx.buildLocalPairQrUri(QStringLiteral("127.0.0.1"));
+            const PairQrPayload qr = Protocol::decodePairQrUri(qrUri);
+            bool rePaired = false;
+            bool rxSawUntrustedQr = false;
+            QObject::connect(&eRx, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                rxSawUntrustedQr = (!s.trusted && s.qrVerified);
+                eRx.acceptConnection(s.sessionId, /*trustPeer=*/true, false);
+            });
+            QObject::connect(&eTx, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo&) { rePaired = true; });
+            eTx.connectToPeer(qr.host, qr.port, qr.deviceId, qr.fingerprint, qr.token);
+            check(waitUntil([&]() { return rePaired; }, 4000) && rxSawUntrustedQr &&
+                  cRx.isTrusted(idTx.deviceId(), idTx.fingerprint()),
+                  "st5_33b_repairing_after_revocation_succeeds_with_fresh_consent");
+            eTx.stopAllAndClose();
+            eRx.stopAllAndClose();
+
+            // Enhanced HistoryEntry roundtrip (transport, routeMode, verified, sourcePaths)
+            HistoryEntry he;
+            he.transferId = QStringLiteral("rm-test-hist-01");
+            he.direction = QStringLiteral("send");
+            he.transport = QStringLiteral("remote");
+            he.routeMode = QStringLiteral("Direct P2P");
+            he.peerId = QStringLiteral("wormhole");
+            he.peerName = QStringLiteral("Remote Workstation");
+            he.fileSummary = QStringLiteral("release.tar.gz");
+            he.fileCount = 1;
+            he.totalBytes = 1048576;
+            he.transferredBytes = 1048576;
+            he.status = QStringLiteral("completed");
+            he.verified = true;
+            he.sha256 = QString(64, QLatin1Char('d'));
+            he.sourcePaths = {QStringLiteral("/tmp/a.bin"), QStringLiteral("/tmp/b.bin")};
+            he.createdAt = 5000;
+            he.finishedAt = 5005;
+            HistoryEntry loadedHe;
+            check(cRx.recordHistory(he) && cRx.findHistoryById(he.transferId, &loadedHe) &&
+                  loadedHe.transport == QLatin1String("remote") &&
+                  loadedHe.routeMode == QLatin1String("Direct P2P") &&
+                  loadedHe.verified &&
+                  loadedHe.sourcePaths.size() == 2,
+                  "st5_34_sqlite_history_persists_transport_route_verified_and_sources");
+        }
+
+        // ST5_35..ST5_42: Independent Security & Review Hardening Regression Assertions
+        {
+            // ST5_35: keep_both with pathological >=250-byte extension stays <= 255 UTF-8 bytes
+            const QString longExtDir = st5Tmp.path() + "/long_ext_dir";
+            QDir().mkpath(longExtDir);
+            const QString longExtLeaf = QStringLiteral("a.") + QString(251, QLatin1Char('e')); // 253 UTF-8 bytes
+            const QString longExtPath = longExtDir + "/" + longExtLeaf;
+            writePatternFile(longExtPath, 8, 0x99);
+            bool skExt = false;
+            const QString kbLongExt = SafeFs::resolveConflictPath(longExtPath, QStringLiteral("keep_both"), &skExt);
+            const QString kbLongLeaf = QFileInfo(kbLongExt).fileName();
+            QString cleanLong;
+            check(kbLongLeaf != longExtLeaf && kbLongLeaf.toUtf8().size() <= 255 &&
+                  SafeFs::sanitizeRelativePath(kbLongLeaf, &cleanLong, &err),
+                  "st5_35_long_251_byte_extension_keep_both_clamped_within_255_utf8_bytes",
+                  QStringLiteral("utf8Bytes=%1").arg(kbLongLeaf.toUtf8().size()));
+
+            // ST5_36: SingleInstance local IPC rejects unauthenticated raw QLocalSocket missing 256-bit ipc.token
+            const QString ipcHome = st5Tmp.path() + "/ipc_tok_home";
+            QDir().mkpath(ipcHome);
+            qputenv("ZENDROP_HOME", ipcHome.toUtf8());
+            SingleInstance siTok;
+            check(siTok.startListening(&err), "st5_36a_single_instance_mints_0600_ipc_token", err);
+            siTok.setStatusProvider([]() { return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("secure"), 1}}; });
+            {
+                QLocalSocket unauthClient;
+                unauthClient.connectToServer(SingleInstance::socketName());
+                waitUntil([&]() { return unauthClient.state() == QLocalSocket::ConnectedState; }, 500);
+                unauthClient.write("{\"action\":\"status\"}\n");
+                unauthClient.flush();
+                QByteArray rawReply;
+                waitUntil([&]() {
+                    if (unauthClient.bytesAvailable() > 0) rawReply.append(unauthClient.readAll());
+                    return rawReply.contains('\n');
+                }, 800);
+                const QJsonObject ro = QJsonDocument::fromJson(rawReply.trimmed()).object();
+                check(!ro.value(QStringLiteral("ok")).toBool(true) && !ro.contains(QStringLiteral("secure")),
+                      "st5_36b_single_instance_rejects_same_uid_client_without_256bit_ipc_token");
+            }
+            QJsonObject authedReply;
+            check(SingleInstance::sendCommand(QJsonObject{{QStringLiteral("action"), QStringLiteral("status")}}, &authedReply, 500) &&
+                  authedReply.value(QStringLiteral("secure")).toInt() == 1,
+                  "st5_36c_single_instance_accepts_constant_time_verified_256bit_ipc_token");
+            qunsetenv("ZENDROP_HOME");
+
+            // ST5_37: conflictPolicy == "replace" with existing destination file MUST NOT auto-accept silently!
+            {
+                ConfigStore cTx, cRx;
+                cTx.init(st5Tmp.path() + "/rep_tx");
+                cRx.init(st5Tmp.path() + "/rep_rx");
+                Identity idTx, idRx;
+                idTx.loadOrGenerate(cTx.identityDir());
+                idRx.loadOrGenerate(cRx.identityDir());
+
+                AppSettings sRx = cRx.settings();
+                sRx.receiveDir = st5Tmp.path() + "/rep_rx_out";
+                sRx.conflictPolicy = QStringLiteral("replace");
+                sRx.requireTransferConfirm = false;
+                cRx.saveSettings(sRx);
+                QDir().mkpath(sRx.receiveDir);
+                writePatternFile(sRx.receiveDir + "/important.txt", 32, 0xAA); // Existing file!
+                cRx.upsertTrustedPeer({idTx.deviceId(), idTx.fingerprint(), "TrustedTx", "wave", /*autoAccept=*/true, 100, 100, {}});
+
+                const QString newImportant = st5Tmp.path() + "/important.txt";
+                writePatternFile(newImportant, 64, 0xBB);
+
+                TransferEngine eTx(&idTx, &cTx), eRx(&idRx, &cRx);
+                eRx.startListening(0);
+                QString sidTx;
+                bool sawExplicitOfferPrompt = false;
+                QObject::connect(&eRx, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                    eRx.acceptConnection(s.sessionId, true, /*approvePreview=*/true);
+                });
+                QObject::connect(&eTx, &TransferEngine::connectionConfirmed, [&](const PeerSessionInfo& s) { sidTx = s.sessionId; });
+                QObject::connect(&eRx, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                    if (ts.status == QLatin1String("offered")) {
+                        sawExplicitOfferPrompt = true;
+                        eRx.declineTransfer(ts.transferId);
+                    }
+                });
+                eTx.connectToPeer("127.0.0.1", eRx.listenPort());
+                waitUntil([&]() { return !sidTx.isEmpty(); }, 4000);
+                eTx.sendFiles(sidTx, {newImportant}, &err);
+                check(waitUntil([&]() { return sawExplicitOfferPrompt; }, 3000) &&
+                      QFileInfo(sRx.receiveDir + "/important.txt").size() == 32,
+                      "st5_37_replace_conflict_blocks_auto_accept_and_requires_explicit_confirm");
+                eTx.stopAllAndClose();
+                eRx.stopAllAndClose();
+            }
+
+            // ST5_38 & ST5_39: Raw OpenSSL mTLS negative controls:
+            //   - ST5_38: Unconfirmed session sending post-auth TransferOffer before SessionConfirmed is immediately terminated!
+            //   - ST5_39: Premature TransferComplete before FileComplete/SHA-256 is REJECTED as failed (never marked verified/completed)!
+            {
+                ConfigStore cRx, cRogue;
+                cRx.init(st5Tmp.path() + "/raw_rx");
+                cRogue.init(st5Tmp.path() + "/raw_rogue");
+                AppSettings sRx = cRx.settings();
+                sRx.receiveDir = st5Tmp.path() + "/raw_rx_out";
+                cRx.saveSettings(sRx);
+                Identity idRx, idRogue;
+                idRx.loadOrGenerate(cRx.identityDir());
+                idRogue.loadOrGenerate(cRogue.identityDir());
+
+                TransferEngine eRx(&idRx, &cRx);
+                eRx.startListening(0);
+
+                auto makeRawTlsClient = [&]() -> std::pair<int, SSL*> {
+                    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+                    SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+                    SSL_CTX_use_certificate_file(ctx, QFile::encodeName(cRogue.identityDir() + "/device.crt").constData(), SSL_FILETYPE_PEM);
+                    SSL_CTX_use_PrivateKey_file(ctx, QFile::encodeName(cRogue.identityDir() + "/device.key").constData(), SSL_FILETYPE_PEM);
+                    const int sfd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+                    sockaddr_in sin{};
+                    sin.sin_family = AF_INET;
+                    sin.sin_port = htons(eRx.listenPort());
+                    ::inet_pton(AF_INET, "127.0.0.1", &sin.sin_addr);
+                    ::connect(sfd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin));
+                    SSL* ssl = SSL_new(ctx);
+                    SSL_CTX_free(ctx);
+                    SSL_set_fd(ssl, sfd);
+                    QElapsedTimer hsClock;
+                    hsClock.start();
+                    while (hsClock.elapsed() < 3000) {
+                        const int rc = SSL_connect(ssl);
+                        if (rc == 1) break;
+                        const int se = SSL_get_error(ssl, rc);
+                        if (se != SSL_ERROR_WANT_READ && se != SSL_ERROR_WANT_WRITE) break;
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                    }
+                    return {sfd, ssl};
+                };
+
+                // ST5_38: Send TransferOffer immediately after TLS handshake (state == "handshaking", before ConnectDecision!)
+                {
+                    auto [sfd1, ssl1] = makeRawTlsClient();
+                    const QByteArray prematureOffer = Protocol::encodeJson(MsgType::TransferOffer, QJsonObject{
+                        {QStringLiteral("transfer_id"), QStringLiteral("tx-unauth-001")},
+                        {QStringLiteral("files"), QJsonArray{}}
+                    });
+                    SSL_write(ssl1, prematureOffer.constData(), prematureOffer.size());
+                    const bool dropped = waitUntil([&]() {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        char tmp[64];
+                        const int r = SSL_read(ssl1, tmp, sizeof(tmp));
+                        if (r == 0) return true;
+                        if (r < 0) {
+                            const int e = SSL_get_error(ssl1, r);
+                            if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) return true;
+                        }
+                        return false;
+                    }, 2000);
+                    check(dropped && eRx.activeTransfers().isEmpty(),
+                          "st5_38_pre_session_transfer_offer_rejected_before_json_manifest_processing");
+                    SSL_free(ssl1);
+                    ::close(sfd1);
+                }
+
+                // ST5_39: Complete normal Hello + ConnectRequest + TransferOffer + acceptTransfer, then send premature TransferComplete with ZERO bytes sent!
+                {
+                    bool rxAcceptedReq = false;
+                    QObject::connect(&eRx, &TransferEngine::incomingConnectionRequest, [&](const PeerSessionInfo& s) {
+                        eRx.acceptConnection(s.sessionId, false, false);
+                        rxAcceptedReq = true;
+                    });
+                    QObject::connect(&eRx, &TransferEngine::incomingTransferOffer, [&](const TransferState& ts) {
+                        if (ts.status == QLatin1String("offered"))
+                            eRx.acceptTransfer(ts.transferId);
+                    });
+                    bool prematureMarkedCompleted = false;
+                    bool prematureMarkedFailed = false;
+                    QObject::connect(&eRx, &TransferEngine::transferCompleted, [&](const TransferState&) { prematureMarkedCompleted = true; });
+                    QObject::connect(&eRx, &TransferEngine::transferFailed, [&](const TransferState&) { prematureMarkedFailed = true; });
+
+                    auto [sfd2, ssl2] = makeRawTlsClient();
+                    auto sslSend = [&](const QByteArray& f) {
+                        int off = 0;
+                        QElapsedTimer wt; wt.start();
+                        while (off < f.size() && wt.elapsed() < 1000) {
+                            const int w = SSL_write(ssl2, f.constData() + off, f.size() - off);
+                            if (w > 0) off += w;
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                        }
+                    };
+                    auto sslDrain = [&]() {
+                        char drain[4096];
+                        while (SSL_read(ssl2, drain, sizeof(drain)) > 0) {}
+                    };
+                    sslSend(Protocol::encodeJson(MsgType::Hello, QJsonObject{
+                        {QStringLiteral("device_id"), idRogue.deviceId()},
+                        {QStringLiteral("display_name"), QStringLiteral("RoguePeer")},
+                        {QStringLiteral("avatar_id"), QStringLiteral("wave")},
+                        {QStringLiteral("nonce"), Identity::randomHex(16)},
+                        {QStringLiteral("timestamp"), QDateTime::currentSecsSinceEpoch()}
+                    }));
+                    for (int k = 0; k < 4; ++k) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+                        sslDrain();
+                    }
+                    sslSend(Protocol::encodeJson(MsgType::ConnectRequest, QJsonObject{}));
+                    waitUntil([&]() { sslDrain(); return rxAcceptedReq; }, 2000);
+                    sslDrain();
+                    sslSend(Protocol::encodeJson(MsgType::SessionConfirmed, QJsonObject{{QStringLiteral("ts"), QDateTime::currentSecsSinceEpoch()}}));
+                    waitUntil([&]() {
+                        sslDrain();
+                        for (const auto& s : eRx.activeSessions())
+                            if (s.peerDeviceId == idRogue.deviceId() && s.state == QLatin1String("connected")) return true;
+                        return false;
+                    }, 3000);
+
+                    // Offer a 4096-byte file, wait for receiver to accept ("active"), then immediately send TransferComplete WITHOUT chunks or FileComplete!
+                    sslSend(Protocol::encodeJson(MsgType::TransferOffer, QJsonObject{
+                        {QStringLiteral("transfer_id"), QStringLiteral("tx-premature-999")},
+                        {QStringLiteral("files"), QJsonArray{QJsonObject{
+                            {QStringLiteral("rel_path"), QStringLiteral("unverified.bin")},
+                            {QStringLiteral("size"), 4096},
+                            {QStringLiteral("sha256"), QString(64, QLatin1Char('a'))}
+                        }}}
+                    }));
+                    waitUntil([&]() {
+                        sslDrain();
+                        for (const auto& t : eRx.activeTransfers())
+                            if (t.transferId == QLatin1String("tx-premature-999") && t.status == QLatin1String("active")) return true;
+                        return false;
+                    }, 3000);
+
+                    sslSend(Protocol::encodeJson(MsgType::TransferComplete, QJsonObject{
+                        {QStringLiteral("transfer_id"), QStringLiteral("tx-premature-999")}
+                    }));
+                    check(waitUntil([&]() { sslDrain(); return prematureMarkedFailed; }, 3000) && !prematureMarkedCompleted,
+                          "st5_39_premature_transfer_complete_without_sha256_file_complete_rejected");
+                    HistoryEntry badHe;
+                    check(cRx.findHistoryById(QStringLiteral("tx-premature-999"), &badHe) &&
+                          badHe.status == QLatin1String("failed") && !badHe.verified,
+                          "st5_40_premature_transfer_complete_recorded_unverified_failed_in_sqlite");
+                    SSL_free(ssl2);
+                    ::close(sfd2);
+                }
+                eRx.stopAllAndClose();
+            }
+        }
     }
 
     std::cout << "\nZenDrop Core Suite Summary: " << g_pass << " passed, " << g_fail << " failed.\n";

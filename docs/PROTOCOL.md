@@ -18,7 +18,7 @@ Every message inside the TLS 1.3 stream uses a 10-byte big-endian header:
 | `0` | 4 B | `magic` | ASCII `"ZDRP"` (`0x5A 0x44 0x52 0x50`) |
 | `4` | 1 B | `version` | Protocol version (`0x01`) |
 | `5` | 1 B | `type` | Message type (`MsgType` enum) |
-| `6` | 4 B | `length` | Big-endian `uint32` payload size (capped at `256 KiB` for control & chunk frames) |
+| `6` | 4 B | `length` | Big-endian `uint32` payload size (capped at `256 KiB` for general control/chunk frames and `2 MiB` exclusively for `TransferOffer` / `TransferDecision` manifests up to `10,000` entries) |
 
 ## 3. Session & Transfer State Machine
 
@@ -26,10 +26,10 @@ Every message inside the TLS 1.3 stream uses a 10-byte big-endian header:
 2. **`ConnectRequest` (`0x03`):** Initiator requests an interactive sharing session and includes a sanitized preview summary (`preview_files`, `total_files`, `total_bytes`) over the authenticated TLS 1.3 channel. Receiver verifies `zendropEnabled` and `allowIncomingRequests`, starts a 45-second expiry timer, and triggers the incoming frosted-glass & top-center water-ripple sequence (unless auto-accepted by explicit user trust configuration).
 3. **`ConnectDecision` (`0x04`):** Receiver sends `{ "accepted": true|false }`. If accepted after previewing files, the receiver binds a single-use preview commitment so any bait-and-switch `TransferOffer` exceeding the previewed manifest is downgraded to an explicit consent prompt. If declined or expired, connection closes gracefully without showing any confirmation animation.
 4. **`SessionConfirmed` (`0x05`):** Sent upon verified acceptance; triggers the synchronized top-center frosted-glass & water-ripple confirmation animation on **both** sender and receiver.
-5. **`TransferOffer` (`0x10`) / `TransferDecision` (`0x11`):** Sender transmits authenticated file manifest (`rel_path`, `size`, `sha256`). Receiver validates path containment (`SafeFs`), checks free disk space (`statvfs`), computes any verified `.part` prefix SHA-256 offsets for resume, and prompts for user consent + conflict policy (`keep_both`, `skip`, `replace`).
-6. **`ChunkData` (`0x12`):** Multiplexed binary frame `[uint8 tidLen][tid utf8][uint32_be fileIndex][uint64_be offset][data...]` using `64 KiB` streaming chunks with `<= 512 KiB` socket backpressure.
+5. **`TransferOffer` (`0x10`) / `TransferDecision` (`0x11`):** Sender transmits authenticated manifest (`rel_path`, `size`, `sha256`, optional `"dir": true` for empty directories; up to `10,000` entries / `2 MiB` JSON manifest). Receiver validates canonical destination containment and `255`-byte UTF-8 `NAME_MAX` limits (`SafeFs`), checks free disk space (`statvfs`), creates validated empty directories (`0755`), computes verified `.part` prefix SHA-256 offsets for resume, and prompts for user consent + conflict policy (`keep_both`, `skip`, or explicit-confirmation `replace`).
+6. **`ChunkData` (`0x12`):** Multiplexed binary frame `[uint8 tidLen][tid utf8][uint32_be fileIndex][uint64_be offset][data...]` using `64 KiB` streaming chunks (`16`-chunk / `1 MiB` bounded TCP backpressure pump).
 7. **`FileComplete` (`0x13`) & `TransferComplete` (`0x14`):** Receiver finalizes incremental `EVP_sha256()` digest, compares against manifest `sha256`, `fsync`s, atomically renames `.part` into destination, and returns `{ "verified": true }`. Completion ripple triggers **only** after SHA-256 verification succeeds.
-8. **`TransferCancel` (`0x15`), `FileRequest` (`0x16`), `Disconnect` (`0x20`), `Error` (`0x7F`):** Clean cancellation, polite local-picker prompt (zero remote filesystem browsing), and graceful teardown.
+8. **`TransferCancel` (`0x15`), `FileRequest` (`0x16`), `TransferPause` (`0x17`), `TransferResume` (`0x18`), `Disconnect` (`0x20`), `Error` (`0x7F`):** Clean cancellation (deleting partial `.part` files on explicit user cancel while preserving `.part` files on unexpected transport interruption for pinned prefix-SHA256 reconnect resume), live TLS wire pause/resume flow control, polite local-picker prompt (zero remote filesystem browsing), and graceful teardown.
 
 ## 4. Authenticated QR Pairing URI
 

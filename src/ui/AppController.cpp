@@ -19,19 +19,20 @@
 namespace zendrop {
 
 namespace {
-bool isPotentiallyExecutableFile(const QFileInfo& fi) {
-    if (!fi.exists() || fi.isDir())
+bool isSafePassivePreviewFile(const QFileInfo& fi) {
+    if (!fi.exists() || fi.isDir() || fi.isSymLink() || fi.isExecutable())
         return false;
-    if (fi.isExecutable())
-        return true;
-    static const QStringList blockedExts{
-        QStringLiteral("sh"), QStringLiteral("bash"), QStringLiteral("zsh"),
-        QStringLiteral("fish"), QStringLiteral("py"), QStringLiteral("pl"),
-        QStringLiteral("rb"), QStringLiteral("desktop"), QStringLiteral("appimage"),
-        QStringLiteral("run"), QStringLiteral("bin"), QStringLiteral("elf"),
-        QStringLiteral("exe"), QStringLiteral("msi"), QStringLiteral("bat")
+    // Strict passive-viewer allowlist (CWE-78 / CWE-184): never pass active/archive/installer/script formats to xdg-open!
+    static const QStringList safePassiveExts{
+        QStringLiteral("txt"), QStringLiteral("md"), QStringLiteral("log"),
+        QStringLiteral("json"), QStringLiteral("csv"), QStringLiteral("pdf"),
+        QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+        QStringLiteral("webp"), QStringLiteral("gif"), QStringLiteral("bmp"),
+        QStringLiteral("mp3"), QStringLiteral("wav"), QStringLiteral("flac"),
+        QStringLiteral("ogg"), QStringLiteral("mp4"), QStringLiteral("mkv"),
+        QStringLiteral("webm")
     };
-    return blockedExts.contains(fi.suffix().toLower());
+    return safePassiveExts.contains(fi.suffix().toLower());
 }
 } // namespace
 
@@ -51,7 +52,39 @@ AppController::AppController(Identity* identity,
       m_caelestia(caelestia),
       m_overlay(overlay),
       m_env(env) {
-    connect(m_discovery, &DiscoveryService::peersChanged, this, &AppController::peersChanged);
+    connect(m_discovery, &DiscoveryService::peersChanged, this, [this]() {
+        // Prune any deselected/expired recipients cleanly
+        if (!m_selectedRecipientIds.isEmpty()) {
+            QStringList kept;
+            for (const QString& rid : std::as_const(m_selectedRecipientIds)) {
+                if (m_discovery->findPeer(rid, nullptr))
+                    kept.append(rid);
+            }
+            if (kept.size() != m_selectedRecipientIds.size()) {
+                m_selectedRecipientIds = kept;
+                emit recipientsChanged();
+            }
+        }
+        emit peersChanged();
+    });
+    connect(m_discovery, &DiscoveryService::networkInterfaceChanged, this, [this]() {
+        if (m_config->settings().zendropEnabled && !m_engine->isListening()) {
+            QString err;
+            m_engine->startListening(m_config->settings().listenPort, &err);
+        }
+        syncTrayState();
+        emit networkChanged();
+        emit peersChanged();
+    });
+
+    // Event-driven system suspend/resume handler (zero polling; pauses sockets cleanly on sleep & restores LAN on wake)
+    QDBusConnection::systemBus().connect(
+        QStringLiteral("org.freedesktop.login1"),
+        QStringLiteral("/org/freedesktop/login1"),
+        QStringLiteral("org.freedesktop.login1.Manager"),
+        QStringLiteral("PrepareForSleep"),
+        this,
+        SLOT(onPrepareForSleep(bool)));
 
     connect(m_engine, &TransferEngine::incomingConnectionRequest, this, [this](const PeerSessionInfo& s) {
         TrustedPeer pinnedPeer;
@@ -120,7 +153,13 @@ AppController::AppController(Identity* identity,
             m_overlay->showConnectionConfirmed(s.peerDisplayName, QStringLiteral("Encrypted nearby connection established"));
         emit navigateToTab(1);
 
-        if (m_autoSendStagedOnConfirm && s.initiator && !m_selectedPaths.isEmpty()) {
+        if (m_multiSendSessionPaths.contains(s.sessionId)) {
+            const QStringList batchPaths = m_multiSendSessionPaths.take(s.sessionId);
+            const bool batchIsText = m_multiSendSessionIsText.take(s.sessionId);
+            QString err;
+            m_engine->sendFiles(s.sessionId, batchPaths, &err, batchIsText);
+            emit navigateToTab(2);
+        } else if (m_autoSendStagedOnConfirm && s.initiator && !m_selectedPaths.isEmpty()) {
             m_autoSendStagedOnConfirm = false;
             sendSelectedFiles();
         } else {
@@ -130,6 +169,8 @@ AppController::AppController(Identity* identity,
 
     connect(m_engine, &TransferEngine::connectionRejected, this, [this](const QString& sid, const QString& peerName, const QString& reason) {
         m_autoSendStagedOnConfirm = false;
+        m_multiSendSessionPaths.remove(sid);
+        m_multiSendSessionIsText.remove(sid);
         if (m_hasPendingRequest && m_pendingRequest.sessionId == sid) {
             m_hasPendingRequest = false;
             emit pendingRequestChanged();
@@ -158,6 +199,8 @@ AppController::AppController(Identity* identity,
 
     connect(m_engine, &TransferEngine::connectionFailed, this, [this](const QString& sid, const QString& reason) {
         m_autoSendStagedOnConfirm = false;
+        m_multiSendSessionPaths.remove(sid);
+        m_multiSendSessionIsText.remove(sid);
         if (m_hasPendingRequest && m_pendingRequest.sessionId == sid) {
             m_hasPendingRequest = false;
             emit pendingRequestChanged();
@@ -340,6 +383,9 @@ void AppController::onMainWindowClosedToBackground() {
 }
 
 void AppController::quitApplication() {
+    for (const QString& p : std::as_const(m_stagedTextNotePaths))
+        QFile::remove(p);
+    m_stagedTextNotePaths.clear();
     m_discovery->stopAll();
     m_engine->stopAllAndClose(QStringLiteral("ZenDrop quitting"));
     if (m_wormhole) {
@@ -552,6 +598,25 @@ QVariantMap AppController::pendingRequestMap() const {
     return m;
 }
 
+void AppController::onPrepareForSleep(bool sleeping) {
+    if (sleeping) {
+        // Entering system sleep/suspend: stop multicast beacons/Avahi and pause active nearby streams cleanly
+        m_discovery->stopAll();
+        for (const auto& t : m_engine->activeTransfers()) {
+            if (t.status == QLatin1String("active"))
+                m_engine->pauseTransfer(t.transferId);
+        }
+    } else {
+        // Waking from sleep: bounded 1.5s link-settle restore (never silently connects to unverified devices!)
+        QTimer::singleShot(1500, this, [this]() {
+            if (m_config->settings().zendropEnabled) {
+                applyRuntimeNetworkPolicy();
+                m_discovery->handleNetworkInterfaceChange();
+            }
+        });
+    }
+}
+
 QVariantMap AppController::pendingTransferOfferMap() const {
     if (!m_hasPendingOffer) return {};
     QVariantMap m;
@@ -560,10 +625,16 @@ QVariantMap AppController::pendingTransferOfferMap() const {
     m[QStringLiteral("fileCount")] = m_pendingOffer.files.size();
     m[QStringLiteral("totalBytes")] = m_pendingOffer.totalBytes;
     m[QStringLiteral("totalSizeText")] = formatBytes(m_pendingOffer.totalBytes);
+    m[QStringLiteral("isTextNote")] = m_pendingOffer.isTextNote;
     QStringList names;
-    for (int i = 0; i < qMin(6, m_pendingOffer.files.size()); ++i)
-        names.append(m_pendingOffer.files[i].relativePath);
+    QStringList allRels;
+    for (int i = 0; i < m_pendingOffer.files.size(); ++i) {
+        allRels.append(m_pendingOffer.files[i].relativePath);
+        if (i < 6)
+            names.append(m_pendingOffer.files[i].relativePath);
+    }
     m[QStringLiteral("fileNames")] = names;
+    m[QStringLiteral("hasConflict")] = SafeFs::hasDestinationConflict(m_config->settings().receiveDir, allRels);
     return m;
 }
 
@@ -573,8 +644,11 @@ QVariantList AppController::transfersList() const {
         QVariantMap m;
         m[QStringLiteral("transferId")] = t.transferId;
         m[QStringLiteral("direction")] = t.direction;
+        m[QStringLiteral("transport")] = QStringLiteral("nearby");
+        m[QStringLiteral("routeMode")] = QStringLiteral("Direct TLS 1.3");
         m[QStringLiteral("peerName")] = t.peerName;
         m[QStringLiteral("status")] = t.status;
+        m[QStringLiteral("isTextNote")] = t.isTextNote;
         m[QStringLiteral("errorMessage")] = t.errorMessage;
         m[QStringLiteral("fileCount")] = t.files.size();
         m[QStringLiteral("fileSummary")] = t.files.isEmpty()
@@ -582,7 +656,22 @@ QVariantList AppController::transfersList() const {
             : (t.files.size() == 1 ? t.files.first().relativePath
                                    : QStringLiteral("%1 (+%2)").arg(t.files.first().relativePath).arg(t.files.size() - 1));
 
-        // Individual file progress + Overall progress (Section 5.B)
+        // Explicit honest capability flags (Section 4: never display nonfunctional controls!)
+        const bool isOut = (t.direction == QLatin1String("send"));
+        m[QStringLiteral("canPause")] = (t.status == QLatin1String("active"));
+        m[QStringLiteral("canResume")] = (t.status == QLatin1String("paused"));
+        m[QStringLiteral("canCancel")] = (t.status == QLatin1String("active") ||
+                                          t.status == QLatin1String("paused") ||
+                                          t.status == QLatin1String("offered") ||
+                                          t.status == QLatin1String("queued"));
+        m[QStringLiteral("canPromote")] = (t.status == QLatin1String("queued"));
+        m[QStringLiteral("canRetry")] = isOut && !t.sourcePaths.isEmpty() &&
+                                        (t.status == QLatin1String("failed") ||
+                                         t.status == QLatin1String("cancelled") ||
+                                         t.status == QLatin1String("rejected"));
+        m[QStringLiteral("retryLabel")] = QStringLiteral("Retry");
+
+        // Individual file progress + Overall progress
         const int curIdx = qBound(0, t.currentFileIndex, qMax(0, static_cast<int>(t.files.size()) - 1));
         const QString curName = t.files.isEmpty() ? QString() : t.files[curIdx].relativePath;
         const qint64 curFileTotal = t.files.isEmpty() ? 0 : t.files[curIdx].size;
@@ -604,9 +693,11 @@ QVariantList AppController::transfersList() const {
             ? qBound(0.0, static_cast<double>(t.transferredBytes) / static_cast<double>(t.totalBytes), 1.0)
             : (t.status == QLatin1String("completed") ? 1.0 : 0.0);
         m[QStringLiteral("progress")] = pct;
-        m[QStringLiteral("speedText")] = t.speedBytesPerSec > 0
-            ? (formatBytes(static_cast<qint64>(t.speedBytesPerSec)) + QStringLiteral("/s"))
-            : QStringLiteral("—");
+        m[QStringLiteral("speedText")] = (t.status == QLatin1String("paused"))
+            ? QStringLiteral("Paused")
+            : ((t.status == QLatin1String("queued"))
+               ? QStringLiteral("Queued")
+               : (t.speedBytesPerSec > 0 ? (formatBytes(static_cast<qint64>(t.speedBytesPerSec)) + QStringLiteral("/s")) : QStringLiteral("—")));
         m[QStringLiteral("etaText")] = (t.etaSeconds >= 0 && t.status == QLatin1String("active"))
             ? (t.etaSeconds == 0 ? QStringLiteral("< 1s") : QStringLiteral("~%1s").arg(t.etaSeconds))
             : QStringLiteral("—");
@@ -616,24 +707,34 @@ QVariantList AppController::transfersList() const {
         out.append(m);
     }
 
-    // Also include an active Remote Magic Wormhole streaming transfer if in progress
+    // Also include an active/paused Remote Magic Wormhole streaming transfer if in progress
     if (m_wormhole && (m_wormhole->state() == WormholeEngine::State::Transferring ||
                        m_wormhole->state() == WormholeEngine::State::ChannelConfirmed)) {
         const RemoteOfferInfo ro = m_wormhole->currentOffer();
         const qint64 done = m_wormhole->bytesTransferred();
         const qint64 tot = m_wormhole->bytesTotal();
         const double spd = m_wormhole->speedBytesPerSec();
+        const bool isPaused = m_wormhole->isPaused();
         const double pct = tot > 0 ? qBound(0.0, static_cast<double>(done) / static_cast<double>(tot), 1.0) : 0.0;
-        const int eta = (spd > 1024.0 && tot > done) ? static_cast<int>((tot - done) / spd) : -1;
+        const int eta = (!isPaused && spd > 1024.0 && tot > done) ? static_cast<int>((tot - done) / spd) : -1;
 
         QVariantMap rm;
         rm[QStringLiteral("transferId")] = m_wormhole->sessionId();
         rm[QStringLiteral("direction")] = m_wormhole->isSender() ? QStringLiteral("send") : QStringLiteral("receive");
+        rm[QStringLiteral("transport")] = QStringLiteral("remote");
+        rm[QStringLiteral("routeMode")] = m_wormhole->transportMode();
         rm[QStringLiteral("peerName")] = m_wormhole->peerDisplayName() + QStringLiteral(" · ") + m_wormhole->transportMode();
-        rm[QStringLiteral("status")] = QStringLiteral("active");
+        rm[QStringLiteral("status")] = isPaused ? QStringLiteral("paused") : QStringLiteral("active");
+        rm[QStringLiteral("isTextNote")] = m_wormhole->isTextNote();
         rm[QStringLiteral("errorMessage")] = QString();
         rm[QStringLiteral("fileCount")] = qMax(1, ro.fileCount);
         rm[QStringLiteral("fileSummary")] = ro.primaryName;
+        rm[QStringLiteral("canPause")] = (m_wormhole->state() == WormholeEngine::State::Transferring && !isPaused);
+        rm[QStringLiteral("canResume")] = (m_wormhole->state() == WormholeEngine::State::Transferring && isPaused);
+        rm[QStringLiteral("canCancel")] = true;
+        rm[QStringLiteral("canPromote")] = false;
+        rm[QStringLiteral("canRetry")] = false;
+        rm[QStringLiteral("retryLabel")] = QStringLiteral("New Code");
         rm[QStringLiteral("currentFileName")] = ro.primaryName;
         rm[QStringLiteral("currentFileIndexText")] = QStringLiteral("1 of %1").arg(qMax(1, ro.fileCount));
         rm[QStringLiteral("currentFileProgress")] = pct;
@@ -643,7 +744,7 @@ QVariantList AppController::transfersList() const {
         rm[QStringLiteral("totalSizeText")] = formatBytes(tot);
         rm[QStringLiteral("transferredSizeText")] = formatBytes(done);
         rm[QStringLiteral("progress")] = pct;
-        rm[QStringLiteral("speedText")] = spd > 0 ? (formatBytes(static_cast<qint64>(spd)) + QStringLiteral("/s")) : QStringLiteral("—");
+        rm[QStringLiteral("speedText")] = isPaused ? QStringLiteral("Paused") : (spd > 0 ? (formatBytes(static_cast<qint64>(spd)) + QStringLiteral("/s")) : QStringLiteral("—"));
         rm[QStringLiteral("etaText")] = eta >= 0 ? (eta == 0 ? QStringLiteral("< 1s") : QStringLiteral("~%1s").arg(eta)) : QStringLiteral("—");
         rm[QStringLiteral("destPath")] = QString();
         rm[QStringLiteral("destIsSingleFile")] = !ro.isDirectoryBundle;
@@ -654,20 +755,41 @@ QVariantList AppController::transfersList() const {
 
 QVariantList AppController::historyList() const {
     QVariantList out;
-    for (const auto& h : m_config->listHistory(100)) {
+    for (const auto& h : m_config->listHistory(200)) {
         QVariantMap m;
         m[QStringLiteral("transferId")] = h.transferId;
         m[QStringLiteral("direction")] = h.direction;
+        m[QStringLiteral("transport")] = h.transport;
+        m[QStringLiteral("routeMode")] = h.routeMode;
+        m[QStringLiteral("peerId")] = h.peerId;
         m[QStringLiteral("peerName")] = h.peerName;
         m[QStringLiteral("fileSummary")] = h.fileSummary;
         m[QStringLiteral("fileCount")] = h.fileCount;
+        m[QStringLiteral("totalBytes")] = h.totalBytes;
         m[QStringLiteral("totalSizeText")] = formatBytes(h.totalBytes);
+        m[QStringLiteral("transferredSizeText")] = formatBytes(h.transferredBytes);
         m[QStringLiteral("status")] = h.status;
+        m[QStringLiteral("verified")] = h.verified;
+        m[QStringLiteral("isTextNote")] = h.isTextNote;
         m[QStringLiteral("sha256Short")] = h.sha256.left(12);
         m[QStringLiteral("destPath")] = h.destPath;
         const QFileInfo fi(h.destPath);
         m[QStringLiteral("destExists")] = !h.destPath.isEmpty() && fi.exists();
         m[QStringLiteral("destIsFile")] = !h.destPath.isEmpty() && fi.exists() && fi.isFile();
+        m[QStringLiteral("canCopyText")] = h.isTextNote && h.status == QLatin1String("completed") &&
+                                           !h.destPath.isEmpty() && fi.exists() && fi.isFile() &&
+                                           fi.size() <= SafeFs::kMaxTextShareBytes;
+        bool sourcesExist = !h.sourcePaths.isEmpty();
+        for (const QString& sp : h.sourcePaths) {
+            if (!QFileInfo::exists(sp)) { sourcesExist = false; break; }
+        }
+        m[QStringLiteral("canRetry")] = (h.direction == QLatin1String("send")) && sourcesExist &&
+                                        (h.status == QLatin1String("failed") ||
+                                         h.status == QLatin1String("cancelled") ||
+                                         h.status == QLatin1String("rejected"));
+        m[QStringLiteral("retryLabel")] = (h.transport == QLatin1String("remote"))
+            ? QStringLiteral("New Code")
+            : QStringLiteral("Retry");
         m[QStringLiteral("errorMessage")] = h.errorMessage;
         m[QStringLiteral("timeText")] = QDateTime::fromSecsSinceEpoch(h.finishedAt > 0 ? h.finishedAt : h.createdAt).toString(QStringLiteral("MMM d, hh:mm"));
         out.append(m);
@@ -680,7 +802,9 @@ QVariantList AppController::trustedPeersList() const {
     for (const auto& p : m_config->listTrustedPeers()) {
         QVariantMap m;
         m[QStringLiteral("deviceId")] = p.deviceId;
-        m[QStringLiteral("displayName")] = p.displayName;
+        m[QStringLiteral("displayName")] = p.effectiveName();
+        m[QStringLiteral("rawDisplayName")] = p.displayName;
+        m[QStringLiteral("customAlias")] = p.customAlias;
         m[QStringLiteral("avatarId")] = p.avatarId;
         m[QStringLiteral("shortFingerprint")] = QStringLiteral("%1-%2-%3-%4")
             .arg(p.fingerprint.mid(0, 4).toUpper(), p.fingerprint.mid(4, 4).toUpper(),
@@ -890,10 +1014,20 @@ void AppController::connectPairQr(const QString& uri) {
 
 void AppController::acceptIncomingRequest(const QString& sessionId, bool trustPeer) {
     if (sessionId.startsWith(QLatin1String("rm-"))) {
+        if (m_overlay)
+            m_overlay->dismissActive(true);
         if (m_hasPendingRequest && m_pendingRequest.sessionId == sessionId) {
             m_hasPendingRequest = false;
             m_pendingRequestIsRemote = false;
             emit pendingRequestChanged();
+        }
+        // Enforce mandatory explicit confirmation whenever conflictPolicy == "replace" and destination conflicts exist!
+        if (m_config->settings().conflictPolicy == QLatin1String("replace") &&
+            remoteStateMap().value(QStringLiteral("offerHasConflict")).toBool()) {
+            showMainWindow();
+            emit navigateToTab(5);
+            setBanner(QStringLiteral("Existing file conflict detected — confirm Replace overwrite in Remote Sharing to proceed"), false);
+            return;
         }
         if (m_wormhole)
             m_wormhole->acceptIncomingOffer(m_config->settings().conflictPolicy);
@@ -979,14 +1113,79 @@ void AppController::addLocalPaths(const QStringList& paths) {
     recomputeSelectedSize();
 }
 
+bool AppController::stageTextNote(const QString& text) {
+    QString outPath, err;
+    const QString stageDir = m_config->cacheDir() + QStringLiteral("/staged-notes");
+    if (!SafeFs::writeStagedTextNote(stageDir, QStringLiteral("ZenDrop-Note"), text, &outPath, &err)) {
+        setBanner(err, true);
+        return false;
+    }
+    m_stagedTextNotePaths.insert(outPath);
+    addLocalPaths({outPath});
+    setBanner(QStringLiteral("Staged text note (%1) — choose recipient to share").arg(formatBytes(text.toUtf8().size())), false);
+    return true;
+}
+
+bool AppController::stageClipboardText() {
+    // STRICT PRIVACY INVARIANT (Section 3): Read clipboard ONCE strictly upon explicit user click!
+    // Never attach a dataChanged signal or background clipboard watcher.
+    auto* cb = QGuiApplication::clipboard();
+    if (!cb) {
+        setBanner(QStringLiteral("System clipboard is unavailable"), true);
+        return false;
+    }
+    const QString cbText = cb->text();
+    if (cbText.trimmed().isEmpty()) {
+        setBanner(QStringLiteral("Clipboard does not currently contain text to share"), true);
+        return false;
+    }
+    QString outPath, err;
+    const QString stageDir = m_config->cacheDir() + QStringLiteral("/staged-notes");
+    if (!SafeFs::writeStagedTextNote(stageDir, QStringLiteral("ZenDrop-Clipboard"), cbText, &outPath, &err)) {
+        setBanner(err, true);
+        return false;
+    }
+    m_stagedTextNotePaths.insert(outPath);
+    addLocalPaths({outPath});
+    setBanner(QStringLiteral("Staged current clipboard text (%1) — review before sending").arg(formatBytes(cbText.toUtf8().size())), false);
+    return true;
+}
+
+bool AppController::copyTextFileContent(const QString& path) {
+    if (path.isEmpty()) return false;
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile() || fi.isSymLink() || fi.size() > SafeFs::kMaxTextShareBytes) {
+        setBanner(QStringLiteral("Text note file is unavailable or exceeds 1 MiB limit"), true);
+        return false;
+    }
+    QFile f(fi.canonicalFilePath());
+    if (!f.open(QIODevice::ReadOnly)) {
+        setBanner(QStringLiteral("Unable to read received text note"), true);
+        return false;
+    }
+    const QString content = QString::fromUtf8(f.readAll());
+    f.close();
+    if (auto* cb = QGuiApplication::clipboard()) {
+        cb->setText(content);
+        setBanner(QStringLiteral("Copied received text note to clipboard"), false);
+        return true;
+    }
+    return false;
+}
+
 void AppController::removeSelectedFile(int index) {
     if (index >= 0 && index < m_selectedPaths.size()) {
-        m_selectedPaths.removeAt(index);
+        const QString removed = m_selectedPaths.takeAt(index);
+        if (m_stagedTextNotePaths.remove(removed))
+            QFile::remove(removed);
         recomputeSelectedSize();
     }
 }
 
 void AppController::clearSelectedFiles() {
+    for (const QString& p : std::as_const(m_stagedTextNotePaths))
+        QFile::remove(p);
+    m_stagedTextNotePaths.clear();
     m_selectedPaths.clear();
     recomputeSelectedSize();
 }
@@ -996,10 +1195,12 @@ void AppController::recomputeSelectedSize() {
     m_selectedTotalBytes = 0;
     for (const QString& p : std::as_const(m_selectedPaths)) {
         const QFileInfo fi(p);
+        const bool isStagedNote = m_stagedTextNotePaths.contains(p);
         QVariantMap m;
         m[QStringLiteral("path")] = p;
         m[QStringLiteral("name")] = fi.fileName();
         m[QStringLiteral("isDir")] = fi.isDir();
+        m[QStringLiteral("isTextNote")] = isStagedNote;
         qint64 sz = fi.isDir() ? 0 : fi.size();
         if (fi.isDir()) {
             QList<SafeFileCandidate> files;
@@ -1010,30 +1211,112 @@ void AppController::recomputeSelectedSize() {
         }
         m[QStringLiteral("sizeBytes")] = sz;
         m[QStringLiteral("sizeText")] = formatBytes(sz);
-        m[QStringLiteral("ext")] = fi.isDir() ? QStringLiteral("folder") : fi.suffix().toLower();
+        if (isStagedNote) {
+            m[QStringLiteral("ext")] = fi.fileName().startsWith(QLatin1String("ZenDrop-Clipboard"))
+                ? QStringLiteral("clip")
+                : QStringLiteral("text");
+        } else {
+            m[QStringLiteral("ext")] = fi.isDir() ? QStringLiteral("folder") : fi.suffix().toLower();
+        }
         m_selectedMeta.append(m);
         m_selectedTotalBytes += sz;
     }
     emit selectionChanged();
 }
 
+void AppController::toggleRecipientSelection(const QString& deviceId) {
+    if (deviceId.isEmpty()) return;
+    if (m_selectedRecipientIds.contains(deviceId))
+        m_selectedRecipientIds.removeAll(deviceId);
+    else
+        m_selectedRecipientIds.append(deviceId);
+    emit recipientsChanged();
+}
+
+void AppController::clearRecipientSelection() {
+    if (!m_selectedRecipientIds.isEmpty()) {
+        m_selectedRecipientIds.clear();
+        emit recipientsChanged();
+    }
+}
+
 void AppController::sendSelectedFiles() {
+    if (!m_selectedRecipientIds.isEmpty() &&
+        (m_selectedRecipientIds.size() > 1 || !m_hasActiveSession || m_activeSession.state != QLatin1String("connected"))) {
+        sendToSelectedRecipients();
+        return;
+    }
     if (!m_hasActiveSession || m_activeSession.state != QLatin1String("connected")) {
-        setBanner(QStringLiteral("Select a nearby device to connect and send"), true);
+        setBanner(QStringLiteral("Select one or more nearby devices to connect and send"), true);
         return;
     }
     if (m_selectedPaths.isEmpty()) {
-        setBanner(QStringLiteral("Add at least one file or folder first"), true);
+        setBanner(QStringLiteral("Add at least one file, folder, or text snippet first"), true);
         return;
     }
+    const bool allTextNotes = !m_selectedPaths.isEmpty() && m_stagedTextNotePaths.size() == m_selectedPaths.size();
     QString err;
-    const QString tid = m_engine->sendFiles(m_activeSessionId, m_selectedPaths, &err);
+    const QString tid = m_engine->sendFiles(m_activeSessionId, m_selectedPaths, &err, allTextNotes);
     if (tid.isEmpty()) {
         setBanner(err.isEmpty() ? QStringLiteral("Failed to prepare file transfer") : err, true);
         return;
     }
     setBanner(QStringLiteral("Streaming to %1 over TLS 1.3").arg(m_activeSession.peerDisplayName), false);
     emit navigateToTab(2);
+}
+
+void AppController::sendToSelectedRecipients() {
+    if (!m_config->settings().zendropEnabled) {
+        setBanner(QStringLiteral("Turn on ZenDrop first to share with nearby devices"), true);
+        return;
+    }
+    if (m_selectedPaths.isEmpty()) {
+        setBanner(QStringLiteral("Add at least one file, folder, or text snippet first"), true);
+        return;
+    }
+    if (m_selectedRecipientIds.isEmpty()) {
+        sendSelectedFiles();
+        return;
+    }
+
+    const bool allTextNotes = !m_selectedPaths.isEmpty() && m_stagedTextNotePaths.size() == m_selectedPaths.size();
+    int pCount = 0;
+    qint64 pBytes = 0;
+    QStringList pNames;
+    collectStagedPreview(&pCount, &pBytes, &pNames);
+
+    int dispatchedImmediate = 0;
+    int connectingPeers = 0;
+    for (const QString& peerId : std::as_const(m_selectedRecipientIds)) {
+        QString liveSid;
+        if (m_engine->findConnectedSessionForPeer(peerId, &liveSid)) {
+            QString err;
+            if (!m_engine->sendFiles(liveSid, m_selectedPaths, &err, allTextNotes).isEmpty())
+                ++dispatchedImmediate;
+            continue;
+        }
+        DiscoveredPeer p;
+        if (!m_discovery->findPeer(peerId, &p) || !p.compatible)
+            continue;
+        const QString sid = m_engine->connectToPeer(p.host, p.port, p.deviceId, {}, {}, pCount, pBytes, pNames);
+        if (!sid.isEmpty()) {
+            m_multiSendSessionPaths.insert(sid, m_selectedPaths);
+            m_multiSendSessionIsText.insert(sid, allTextNotes);
+            ++connectingPeers;
+        }
+    }
+
+    if (dispatchedImmediate == 0 && connectingPeers == 0) {
+        setBanner(QStringLiteral("Selected nearby recipients are no longer reachable"), true);
+        return;
+    }
+    setBanner(QStringLiteral("Dispatched to %1 recipient(s) (%2 streaming/queued, %3 awaiting recipient approval)")
+                  .arg(dispatchedImmediate + connectingPeers)
+                  .arg(dispatchedImmediate)
+                  .arg(connectingPeers),
+              false);
+    if (dispatchedImmediate > 0)
+        emit navigateToTab(2);
 }
 
 void AppController::requestFilesFromPeer(const QString& note) {
@@ -1051,12 +1334,106 @@ void AppController::declineTransferOffer(const QString& transferId) {
     m_engine->declineTransfer(transferId);
 }
 
+bool AppController::pauseTransfer(const QString& transferId) {
+    bool ok = false;
+    if (transferId.startsWith(QLatin1String("rm-"))) {
+        ok = m_wormhole && m_wormhole->pauseTransfer();
+    } else {
+        ok = m_engine->pauseTransfer(transferId);
+    }
+    if (ok) {
+        emit transfersChanged();
+        emit remoteChanged();
+        syncTrayState();
+    }
+    return ok;
+}
+
+bool AppController::resumeTransfer(const QString& transferId) {
+    bool ok = false;
+    if (transferId.startsWith(QLatin1String("rm-"))) {
+        ok = m_wormhole && m_wormhole->resumeTransfer();
+    } else {
+        ok = m_engine->resumeTransfer(transferId);
+    }
+    if (ok) {
+        emit transfersChanged();
+        emit remoteChanged();
+        syncTrayState();
+    }
+    return ok;
+}
+
 void AppController::cancelTransfer(const QString& transferId) {
     if (transferId.startsWith(QLatin1String("rm-"))) {
         cancelRemoteSession();
         return;
     }
     m_engine->cancelTransfer(transferId);
+}
+
+void AppController::retryTransfer(const QString& transferId) {
+    if (transferId.startsWith(QLatin1String("rm-"))) {
+        // Magic Wormhole PAKE codes are strictly single-use: re-stage original files and issue a fresh one-time code!
+        HistoryEntry h;
+        QStringList paths;
+        if (m_wormhole && m_wormhole->sessionId() == transferId && !m_wormhole->sourcePaths().isEmpty()) {
+            paths = m_wormhole->sourcePaths();
+        } else if (m_config->findHistoryById(transferId, &h) && h.direction == QLatin1String("send")) {
+            paths = h.sourcePaths;
+        }
+        if (paths.isEmpty()) {
+            setBanner(QStringLiteral("Original files are unavailable to generate a new remote code"), true);
+            return;
+        }
+        m_selectedPaths.clear();
+        addLocalPaths(paths);
+        resetRemoteState();
+        createRemoteInvitation();
+        setBanner(QStringLiteral("Generated a fresh one-time Remote code (single-use Wormhole codes cannot be reused)"), false);
+        emit navigateToTab(5);
+        return;
+    }
+
+    QString err;
+    const QString res = m_engine->retryTransfer(transferId, &err);
+    if (res.isEmpty()) {
+        setBanner(err.isEmpty() ? QStringLiteral("Unable to retry transfer") : err, true);
+        return;
+    }
+    setBanner(QStringLiteral("Retrying encrypted nearby transfer (resuming verified partial data if present)"), false);
+    emit transfersChanged();
+}
+
+bool AppController::promoteQueuedTransfer(const QString& transferId) {
+    const bool ok = m_engine->promoteQueuedTransfer(transferId);
+    if (ok) emit transfersChanged();
+    return ok;
+}
+
+void AppController::clearFinishedTransfers() {
+    m_engine->clearFinishedTransfers();
+    emit transfersChanged();
+}
+
+bool AppController::renameTrustedPeer(const QString& deviceId, const QString& customAlias) {
+    if (!m_config->renameTrustedPeer(deviceId, customAlias)) {
+        setBanner(QStringLiteral("Unable to rename trusted device"), true);
+        return false;
+    }
+    TrustedPeer updated;
+    if (m_config->findTrustedById(deviceId, &updated) &&
+        m_hasActiveSession && m_activeSession.peerDeviceId == deviceId) {
+        m_activeSession.peerDisplayName = updated.effectiveName();
+        emit sessionChanged();
+    }
+    syncTrustToDiscovery();
+    emit trustedChanged();
+    setBanner(customAlias.trimmed().isEmpty()
+                  ? QStringLiteral("Reset trusted device name to advertised hostname")
+                  : QStringLiteral("Renamed trusted device to \"%1\"").arg(customAlias.trimmed().left(48)),
+              false);
+    return true;
 }
 
 void AppController::revokeTrustedPeer(const QString& deviceId) {
@@ -1098,9 +1475,9 @@ void AppController::openLocalPath(const QString& path) {
     const QFileInfo fi(path);
     if (!fi.exists())
         return;
-    // Security rule (Section 5.B): NEVER execute received scripts, .desktop launchers, or binaries!
-    if (isPotentiallyExecutableFile(fi)) {
-        setBanner(QStringLiteral("Opened containing folder — ZenDrop never executes received scripts or binaries"), false);
+    // Security rule (CWE-78 / CWE-59): NEVER follow symlinks or launch active/executable/archive formats!
+    if (!isSafePassivePreviewFile(fi)) {
+        setBanner(QStringLiteral("Opened containing folder — ZenDrop never executes received files or symlinks"), false);
         QDesktopServices::openUrl(QUrl::fromLocalFile(fi.absolutePath()));
         return;
     }
@@ -1113,7 +1490,7 @@ void AppController::openContainingFolder(const QString& path) {
         return;
     }
     const QFileInfo fi(path);
-    if (!fi.exists()) {
+    if (!fi.exists() || fi.isSymLink()) {
         openReceivedFolder();
         return;
     }
@@ -1220,9 +1597,13 @@ void AppController::sendDesktopNotification(const QString& title, const QString&
 
 void AppController::syncTrustToDiscovery() {
     QHash<QString, bool> tmap;
-    for (const auto& tp : m_config->listTrustedPeers())
+    QHash<QString, QString> amap;
+    for (const auto& tp : m_config->listTrustedPeers()) {
         tmap.insert(tp.deviceId, true);
-    m_discovery->markTrustedState(tmap);
+        if (!tp.customAlias.trimmed().isEmpty())
+            amap.insert(tp.deviceId, tp.customAlias.trimmed());
+    }
+    m_discovery->markTrustedState(tmap, amap);
 }
 
 void AppController::setBanner(const QString& msg, bool isError) {
@@ -1355,15 +1736,21 @@ WormholeEngine* AppController::ensureWormholeEngine() {
         HistoryEntry h;
         h.transferId = sid;
         h.direction = wasSender ? QStringLiteral("send") : QStringLiteral("receive");
+        h.transport = QStringLiteral("remote");
+        h.routeMode = transportMode.isEmpty() ? QStringLiteral("Encrypted Relay") : transportMode;
         h.peerId = QStringLiteral("wormhole");
-        h.peerName = QStringLiteral("%1 (%2)").arg(peerName, transportMode);
+        h.peerName = peerName.isEmpty() ? QStringLiteral("Remote Peer") : peerName;
         h.fileSummary = fileCount > 1 ? QStringLiteral("%1 (%2 files)").arg(summary).arg(fileCount) : summary;
         h.fileCount = fileCount;
         h.totalBytes = totalBytes;
         h.transferredBytes = totalBytes;
         h.status = QStringLiteral("completed");
+        h.verified = !sha256Hex.isEmpty();
+        h.isTextNote = m_wormhole ? m_wormhole->isTextNote() : false;
         h.sha256 = sha256Hex;
         h.destPath = savedPath;
+        if (wasSender && m_wormhole)
+            h.sourcePaths = m_wormhole->sourcePaths();
         h.createdAt = nowSec;
         h.finishedAt = nowSec;
         m_config->recordHistory(h);
@@ -1389,6 +1776,39 @@ WormholeEngine* AppController::ensureWormholeEngine() {
             m_hasPendingRequest = false;
             m_pendingRequestIsRemote = false;
             emit pendingRequestChanged();
+        }
+        // Record cancelled, failed, declined, or expired remote transfers in SQLite history
+        if (termState != WormholeEngine::State::Completed && m_wormhole && !m_wormhole->sessionId().isEmpty()) {
+            const RemoteOfferInfo ro = m_wormhole->currentOffer();
+            if (!ro.primaryName.isEmpty() || !m_wormhole->peerDisplayName().isEmpty()) {
+                const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+                HistoryEntry h;
+                h.transferId = m_wormhole->sessionId();
+                h.direction = m_wormhole->isSender() ? QStringLiteral("send") : QStringLiteral("receive");
+                h.transport = QStringLiteral("remote");
+                h.routeMode = m_wormhole->transportMode().isEmpty() ? QStringLiteral("Magic Wormhole PAKE") : m_wormhole->transportMode();
+                h.peerId = QStringLiteral("wormhole");
+                h.peerName = m_wormhole->peerDisplayName().isEmpty() ? QStringLiteral("Remote Peer") : m_wormhole->peerDisplayName();
+                h.fileSummary = ro.primaryName.isEmpty() ? QStringLiteral("Remote invitation") : ro.primaryName;
+                h.fileCount = qMax(1, ro.fileCount);
+                h.totalBytes = ro.uncompressedBytes;
+                h.transferredBytes = m_wormhole->bytesTransferred();
+                if (termState == WormholeEngine::State::Declined)
+                    h.status = QStringLiteral("rejected");
+                else if (termState == WormholeEngine::State::Cancelled)
+                    h.status = QStringLiteral("cancelled");
+                else
+                    h.status = QStringLiteral("failed");
+                h.verified = false;
+                h.isTextNote = m_wormhole->isTextNote();
+                if (m_wormhole->isSender())
+                    h.sourcePaths = m_wormhole->sourcePaths();
+                h.errorMessage = reason;
+                h.createdAt = nowSec;
+                h.finishedAt = nowSec;
+                m_config->recordHistory(h);
+                emit historyChanged();
+            }
         }
         // IMPORTANT (Section 2 & 3): Never play confirmation animation on Decline, Expire, Cancel, or Failure!
         // Retract any active panel and present a card-only top-center status toast (0 water ripples).
@@ -1463,6 +1883,7 @@ QVariantMap AppController::remoteStateMap() const {
     m[QStringLiteral("loaded")] = true;
     m[QStringLiteral("state")] = m_wormhole->stateString();
     m[QStringLiteral("active")] = m_wormhole->isActive();
+    m[QStringLiteral("paused")] = m_wormhole->isPaused();
     m[QStringLiteral("isSender")] = m_wormhole->isSender();
     m[QStringLiteral("sessionId")] = m_wormhole->sessionId();
     m[QStringLiteral("code")] = m_wormhole->invitationCode();
@@ -1475,7 +1896,9 @@ QVariantMap AppController::remoteStateMap() const {
     m[QStringLiteral("progress")] = pct;
     m[QStringLiteral("transferredText")] = formatBytes(done);
     m[QStringLiteral("totalText")] = formatBytes(tot);
-    m[QStringLiteral("speedText")] = spd > 0 ? (formatBytes(static_cast<qint64>(spd)) + QStringLiteral("/s")) : QString();
+    m[QStringLiteral("speedText")] = m_wormhole->isPaused()
+        ? QStringLiteral("Paused")
+        : (spd > 0 ? (formatBytes(static_cast<qint64>(spd)) + QStringLiteral("/s")) : QString());
     m[QStringLiteral("overlayEvents")] = m_remoteOverlayCount;
 
     const RemoteOfferInfo ro = m_wormhole->currentOffer();
@@ -1483,6 +1906,8 @@ QVariantMap AppController::remoteStateMap() const {
     m[QStringLiteral("offerCount")] = ro.fileCount;
     m[QStringLiteral("offerSizeText")] = formatBytes(ro.uncompressedBytes);
     m[QStringLiteral("offerFiles")] = ro.previewFileNames;
+    m[QStringLiteral("offerHasConflict")] = !ro.primaryName.isEmpty() &&
+        SafeFs::hasDestinationConflict(m_config->settings().receiveDir, {ro.primaryName});
     return m;
 }
 
@@ -1492,12 +1917,13 @@ void AppController::createRemoteInvitation() {
         return;
     }
     if (m_selectedPaths.isEmpty()) {
-        setBanner(QStringLiteral("Choose at least one file or folder before generating an invitation code."), true);
+        setBanner(QStringLiteral("Choose at least one file, folder, or text snippet before generating an invitation code."), true);
         return;
     }
+    const bool allTextNotes = !m_selectedPaths.isEmpty() && m_stagedTextNotePaths.size() == m_selectedPaths.size();
     QString err;
     WormholeEngine* wh = ensureWormholeEngine();
-    if (!wh->startSendInvitation(m_selectedPaths, &err)) {
+    if (!wh->startSendInvitation(m_selectedPaths, &err, allTextNotes)) {
         setBanner(err.isEmpty() ? QStringLiteral("Unable to create remote invitation") : err, true);
     }
 }
@@ -1553,6 +1979,14 @@ QJsonObject AppController::liveStatusJson() const {
     o[QStringLiteral("uiLoaded")] = (m_mainWindow != nullptr);
     o[QStringLiteral("browsingActive")] = m_discovery->isBrowsing();
     return o;
+}
+
+QJsonArray AppController::liveTransfersJson() const {
+    QJsonArray arr;
+    for (const QVariant& v : transfersList()) {
+        arr.append(QJsonObject::fromVariantMap(v.toMap()));
+    }
+    return arr;
 }
 
 } // namespace zendrop
