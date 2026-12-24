@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgC" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#121A24"/>
+      <stop offset="100%" stop-color="#0A0F16"/>
+    </linearGradient>
+    <linearGradient id="flowC" x1="118" y1="142" x2="394" y2="370" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2F2FC"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgC)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="106.5" fill="none" stroke="#1F2E40" stroke-width="3"/>
+
+  <!-- Concept C: Single continuous flowing liquid-motion symbol joining two solid endpoint capsules -->
+  <path fill="none" stroke="url(#flowC)" stroke-width="52" stroke-linecap="round" stroke-linejoin="round" d="
+    M 140 156
+    H 326
+    C 370 156 376 204 336 232
+    L 176 280
+    C 136 308 142 356 186 356
+    H 372"/>
+</svg>

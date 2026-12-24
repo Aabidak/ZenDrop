@@ -106,6 +106,14 @@ bool ConfigStore::loadSettings() {
     m_settings.preferredInterface = o.value(QStringLiteral("preferredInterface")).toString();
     m_settings.discoveryViewMode = o.value(QStringLiteral("discoveryViewMode")).toString(m_settings.discoveryViewMode);
     m_settings.listenPort = static_cast<quint16>(qBound(0, o.value(QStringLiteral("listenPort")).toInt(0), 65535));
+    const QString rmb = o.value(QStringLiteral("remoteMailboxUrl")).toString().trimmed();
+    if (!rmb.isEmpty()) m_settings.remoteMailboxUrl = rmb;
+    if (o.contains(QStringLiteral("remoteTransitRelay")))
+        m_settings.remoteTransitRelay = o.value(QStringLiteral("remoteTransitRelay")).toString().trimmed();
+    m_settings.remoteAllowDirectP2p = o.value(QStringLiteral("remoteAllowDirectP2p")).toBool(true);
+    m_settings.remoteAllowRelayFallback = o.value(QStringLiteral("remoteAllowRelayFallback")).toBool(true);
+    m_settings.remoteCodeWords = qBound(2, o.value(QStringLiteral("remoteCodeWords")).toInt(2), 4);
+    m_settings.remoteInviteExpirySec = qBound(5, o.value(QStringLiteral("remoteInviteExpirySec")).toInt(300), 1800);
     return true;
 }
 
@@ -141,6 +149,12 @@ QJsonObject ConfigStore::settingsToJson() const {
     o[QStringLiteral("preferredInterface")] = m_settings.preferredInterface;
     o[QStringLiteral("discoveryViewMode")] = m_settings.discoveryViewMode;
     o[QStringLiteral("listenPort")] = m_settings.listenPort;
+    o[QStringLiteral("remoteMailboxUrl")] = m_settings.remoteMailboxUrl;
+    o[QStringLiteral("remoteTransitRelay")] = m_settings.remoteTransitRelay;
+    o[QStringLiteral("remoteAllowDirectP2p")] = m_settings.remoteAllowDirectP2p;
+    o[QStringLiteral("remoteAllowRelayFallback")] = m_settings.remoteAllowRelayFallback;
+    o[QStringLiteral("remoteCodeWords")] = m_settings.remoteCodeWords;
+    o[QStringLiteral("remoteInviteExpirySec")] = m_settings.remoteInviteExpirySec;
     return o;
 }
 
@@ -157,6 +171,12 @@ bool ConfigStore::saveSettings(const AppSettings& s, QString* errorOut) {
     m_settings.maxConcurrentTransfers = qBound(1, m_settings.maxConcurrentTransfers, 4);
     m_settings.bandwidthLimitKbps = qMax(0, m_settings.bandwidthLimitKbps);
     m_settings.historyRetentionDays = qBound(1, m_settings.historyRetentionDays, 365);
+    m_settings.remoteMailboxUrl = m_settings.remoteMailboxUrl.trimmed();
+    if (m_settings.remoteMailboxUrl.isEmpty())
+        m_settings.remoteMailboxUrl = QStringLiteral("wss://relay.magic-wormhole.io/v1");
+    m_settings.remoteTransitRelay = m_settings.remoteTransitRelay.trimmed();
+    m_settings.remoteCodeWords = qBound(2, m_settings.remoteCodeWords, 4);
+    m_settings.remoteInviteExpirySec = qBound(5, m_settings.remoteInviteExpirySec, 1800);
 
     const QString tmpPath = settingsPath() + QStringLiteral(".tmp");
     QFile f(tmpPath);
@@ -212,6 +232,12 @@ bool ConfigStore::updateSettingFromJson(const QString& key, const QJsonValue& va
     else if (key == QLatin1String("conflictPolicy")) next.conflictPolicy = val.toString();
     else if (key == QLatin1String("preferredInterface")) next.preferredInterface = val.toString();
     else if (key == QLatin1String("discoveryViewMode")) next.discoveryViewMode = val.toString();
+    else if (key == QLatin1String("remoteMailboxUrl")) next.remoteMailboxUrl = val.toString().trimmed();
+    else if (key == QLatin1String("remoteTransitRelay")) next.remoteTransitRelay = val.toString().trimmed();
+    else if (key == QLatin1String("remoteAllowDirectP2p")) next.remoteAllowDirectP2p = val.toBool(true);
+    else if (key == QLatin1String("remoteAllowRelayFallback")) next.remoteAllowRelayFallback = val.toBool(true);
+    else if (key == QLatin1String("remoteCodeWords")) next.remoteCodeWords = qBound(2, val.toInt(2), 4);
+    else if (key == QLatin1String("remoteInviteExpirySec")) next.remoteInviteExpirySec = qBound(5, val.toInt(300), 1800);
     else {
         if (errorOut) *errorOut = QStringLiteral("Unknown setting key: ") + key;
         return false;

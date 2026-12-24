@@ -37,3 +37,15 @@ ZenDrop clearly distinguishes five operating states in **Settings & Privacy** an
 3. **Background Receiving Active (Opt-In):** Closing the window hides ZenDrop to the lightweight system tray (`~22.9 MiB` PSS, `0.0%` idle CPU) so nearby or trusted devices can still request connections. Use **Tray -> Quit ZenDrop** to exit completely.
 4. **Discoverable (`Everyone Nearby`):** Actively advertises `_zendrop._tcp` on your local network.
 5. **Contacts / Hidden (`Trusted Devices Only`):** Stops advertising public discovery beacons while still accepting direct TLS 1.3 connections from pinned trusted devices (when **Allow incoming requests** is enabled).
+
+## 5. Remote Sharing (Magic Wormhole One-Time Codes)
+
+When sharing with a computer outside your local LAN:
+
+1. Open the **Remote** tab in ZenDrop.
+2. **Sender (`Send Files`):** Select or drop files/folders and click **Generate Secure Code**. Share the one-time code (for example `7-guitarist-revenge`) with your recipient.
+3. **Receiver (`Receive with Code`):** Enter the one-time code (PGP word autocomplete chips assist typing) and click **Connect**.
+4. **Synchronized Connection & Top-Center Dropdown Panel:**
+   - Once the one-time code is cryptographically verified via `SPAKE2`, **both** computers play the frosted-glass top-center water ripple and smoothly lower the floating top-center ZenDrop connection panel (`Pending Recipient Approval` on the sender; file preview + `Accept` / `Decline` on the receiver).
+   - When the recipient clicks **Accept** and the encrypted Direct P2P (or Transit Relay) data channel confirms, **both** computers play one confirmation ripple, smoothly retract the top-center panel upward, and stream the SHA-256 verified transfer.
+5. **Custom Relay Infrastructure:** Configure your own Magic Wormhole Mailbox WebSocket URL (`ws://` or `wss://`) and Transit Relay (`tcp:host:port`), toggle Direct P2P or Relay Fallback, and adjust one-time invitation expiry in **Settings -> Remote Sharing**.

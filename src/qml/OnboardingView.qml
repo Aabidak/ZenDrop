@@ -79,7 +79,7 @@ Item {
                                     color: theme.textPrimary
                                 }
                                 Text {
-                                    text: "Share seamlessly across nearby Linux desktops. Local TLS 1.3 only — no accounts or cloud."
+                                    text: "Share seamlessly across nearby TLS 1.3 LAN and optional Magic Wormhole remote codes — zero accounts."
                                     font.pixelSize: 12
                                     color: theme.textSecondary
                                     wrapMode: Text.WordWrap

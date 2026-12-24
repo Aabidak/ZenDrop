@@ -16,6 +16,7 @@
         <file alias="Theme.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/Theme.qml</file>
         <file alias="OnboardingView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/OnboardingView.qml</file>
         <file alias="NearbyView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/NearbyView.qml</file>
+        <file alias="RemoteView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/RemoteView.qml</file>
         <file alias="SendView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/SendView.qml</file>
         <file alias="SessionView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/SessionView.qml</file>
         <file alias="TransfersView.qml">@CMAKE_CURRENT_SOURCE_DIR@/src/qml/TransfersView.qml</file>

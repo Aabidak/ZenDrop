@@ -1,15 +1,17 @@
 # ZenDrop Privacy Policy
 
-**Effective Version:** ZenDrop v1.0.0  
+**Effective Version:** ZenDrop v1.0.0 + Remote Sharing Extension  
 **Last Updated:** 2026-12-24
 
 ZenDrop is designed from the ground up as a local-first, privacy-preserving Linux desktop application.
 
-## 1. Zero Cloud, Zero Accounts, Zero Telemetry
+## 1. Zero Accounts, Zero Telemetry, Local-First Operation
 
-- ZenDrop requires **no user account**, **no registration**, **no cloud server**, and **no internet connection**.
+- ZenDrop requires **no user account**, **no registration**, and **no proprietary cloud subscription**.
 - ZenDrop embeds **zero analytics SDKs**, **zero crash-reporting beacons**, **zero usage tracking**, and **zero advertisements**.
-- No network connection is ever initiated outside your authorized local area network (LAN).
+- **Nearby Mode (Default):** Operates 100% locally on your authorized LAN over mutually authenticated TLS 1.3 with zero internet traffic.
+- **Remote Mode (Explicit User Action Only):** Connects to the configured Magic Wormhole Rendezvous Mailbox (`ws://`/`wss://`) and Transit Relay (`tcp:host:port`) **strictly** while you actively create an invitation or enter a one-time connection code. There is **no background remote polling**, **no internet-wide device discovery**, **no remote shell or desktop control**, and all remote sockets close immediately when the session finishes or is cancelled.
+- **End-to-End Encryption Through Relays:** In Remote Mode, all mailbox phases and transit file records are end-to-end encrypted and MAC-authenticated (`SPAKE2-Ed25519` + `HKDF-SHA256` + `XSalsa20-Poly1305` SecretBox) before leaving your computer; neither the Rendezvous Mailbox nor the Transit Relay can decrypt filenames, device names, or file contents.
 
 ## 2. Local Network Discovery & Identity
 

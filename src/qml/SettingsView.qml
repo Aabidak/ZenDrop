@@ -343,6 +343,96 @@ Item {
                             background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
                             contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         }
+                        Button {
+                            text: "Pending Approval"
+                            implicitHeight: 30
+                            onClicked: App.previewFluidWave(3)
+                            background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
+                            contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        }
+                    }
+                }
+            }
+
+            // 2B. Remote Sharing (Magic Wormhole — Configurable Relay Infrastructure)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+                implicitHeight: secRemote.implicitHeight + 32
+                radius: theme.radiusMd
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: secRemote
+                    anchors.fill: parent
+                    anchors.margins: 16
+                    spacing: 12
+
+                    Text { text: "Remote Sharing (Magic Wormhole)"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: "Remote backend loads on demand only when creating or joining a one-time invitation. Default community relays operate under fair-use guidelines; configure a self-hosted relay for heavy workloads."
+                        font.pixelSize: 11
+                        color: theme.textSecondary
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Text { text: "Mailbox server URL"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
+                        TextField {
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            text: cfg.remoteMailboxUrl || "wss://relay.magic-wormhole.io/v1"
+                            font.family: "monospace"
+                            font.pixelSize: 12
+                            color: theme.textPrimary
+                            onEditingFinished: App.setSetting("remoteMailboxUrl", text)
+                            background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: parent.activeFocus ? theme.accent : theme.border }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Text { text: "Transit relay endpoint"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
+                        TextField {
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            text: cfg.remoteTransitRelay !== undefined ? cfg.remoteTransitRelay : "tcp:transit.magic-wormhole.io:4001"
+                            font.family: "monospace"
+                            font.pixelSize: 12
+                            color: theme.textPrimary
+                            onEditingFinished: App.setSetting("remoteTransitRelay", text)
+                            background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: parent.activeFocus ? theme.accent : theme.border }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text { text: "Attempt direct peer-to-peer connection"; font.pixelSize: 13; color: theme.textPrimary }
+                            Text { text: "Prefer direct encrypted TCP transfer between endpoints whenever network routing permits."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        }
+                        ZenSwitch { theme: root.theme; checked: cfg.remoteAllowDirectP2p !== false; onToggled: function(v) { App.setSetting("remoteAllowDirectP2p", v) } }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text { text: "Allow encrypted transit relay fallback"; font.pixelSize: 13; color: theme.textPrimary }
+                            Text { text: "Use the configured transit relay when symmetric NAT or firewalls block direct P2P."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        }
+                        ZenSwitch { theme: root.theme; checked: cfg.remoteAllowRelayFallback !== false; onToggled: function(v) { App.setSetting("remoteAllowRelayFallback", v) } }
                     }
                 }
             }

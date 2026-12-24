@@ -144,7 +144,8 @@ bool OverlayController::showIncomingRequest(const QString& sessionId,
                                             int fileCount,
                                             const QString& totalSizeText,
                                             const QStringList& filePreviewNames,
-                                            const QString& description) {
+                                            const QString& description,
+                                            bool allowTrustPin) {
     QString suppress;
     if (!checkGateAllowsOverlay(true, &suppress)) {
         m_lastMetrics = OverlayMetrics{};
@@ -171,10 +172,46 @@ bool OverlayController::showIncomingRequest(const QString& sessionId,
     spec.totalSizeText = totalSizeText;
     spec.filePreviewNames = filePreviewNames;
     spec.interactive = true;
+    spec.senderPending = false;
+    spec.allowTrustPin = allowTrustPin;
     return enqueueOrLaunchWave(spec);
 }
 
-bool OverlayController::showConnectionConfirmed(const QString& peerName) {
+bool OverlayController::showSenderPendingApproval(const QString& sessionId,
+                                                  const QString& peerName,
+                                                  const QString& authStatusText,
+                                                  const QString& verifierCode,
+                                                  int fileCount,
+                                                  const QString& totalSizeText,
+                                                  const QStringList& filePreviewNames,
+                                                  const QString& description) {
+    QString suppress;
+    if (!checkGateAllowsOverlay(false, &suppress)) {
+        m_lastMetrics = OverlayMetrics{};
+        m_lastMetrics.suppressed = true;
+        m_lastMetrics.suppressReason = suppress;
+        m_lastMetrics.blurMode = QStringLiteral("none");
+        return false;
+    }
+    QueuedWaveSpec spec;
+    spec.valid = true;
+    spec.mode = 3;
+    spec.sessionId = sessionId;
+    spec.title = peerName.isEmpty() ? QStringLiteral("Remote Peer") : peerName;
+    spec.subtitle = description;
+    spec.authStatusText = authStatusText.isEmpty() ? QStringLiteral("Awaiting Approval") : authStatusText;
+    spec.sasCode = verifierCode;
+    spec.verified = true;
+    spec.fileCount = fileCount;
+    spec.totalSizeText = totalSizeText;
+    spec.filePreviewNames = filePreviewNames;
+    spec.interactive = true;
+    spec.senderPending = true;
+    spec.allowTrustPin = false;
+    return enqueueOrLaunchWave(spec);
+}
+
+bool OverlayController::showConnectionConfirmed(const QString& peerName, const QString& channelSubtitle) {
     QString suppress;
     if (!checkGateAllowsOverlay(false, &suppress)) {
         m_lastMetrics = OverlayMetrics{};
@@ -187,10 +224,13 @@ bool OverlayController::showConnectionConfirmed(const QString& peerName) {
     spec.valid = true;
     spec.mode = 1;
     spec.title = QStringLiteral("Connected to ") + peerName;
-    spec.subtitle = QStringLiteral("Mutually authenticated TLS 1.3 session established");
-    spec.authStatusText = QStringLiteral("Authenticated");
+    spec.subtitle = channelSubtitle.isEmpty()
+        ? QStringLiteral("Mutually authenticated TLS 1.3 session established")
+        : channelSubtitle;
+    spec.authStatusText = QStringLiteral("Confirmed");
     spec.verified = true;
     spec.interactive = false;
+    spec.senderPending = false;
     return enqueueOrLaunchWave(spec);
 }
 
@@ -226,14 +266,14 @@ bool OverlayController::showPreviewWave(int mode, int freezeAtMs) {
     }
     QueuedWaveSpec spec;
     spec.valid = true;
-    spec.mode = qBound(0, mode, 2);
+    spec.mode = qBound(0, mode, 3);
     spec.freezeAtMs = freezeAtMs;
     if (spec.mode == 0) {
         spec.sessionId = QStringLiteral("preview");
         spec.title = QStringLiteral("Studio-Workstation");
-        spec.subtitle = QStringLiteral("3 files · 18.4 MiB — Wants to share over TLS 1.3");
+        spec.subtitle = QStringLiteral("Incoming encrypted transfer");
         spec.shortFingerprint = QStringLiteral("A84F-9C21-7E03-D51B");
-        spec.authStatusText = QStringLiteral("Trusted");
+        spec.authStatusText = QStringLiteral("Authenticated");
         spec.sasCode = QStringLiteral("482 915");
         spec.verified = true;
         spec.fileCount = 3;
@@ -241,15 +281,32 @@ bool OverlayController::showPreviewWave(int mode, int freezeAtMs) {
         spec.filePreviewNames = QStringList{
             QStringLiteral("architecture-diagram.svg"),
             QStringLiteral("telemetry-benchmark.csv"),
-            QStringLiteral("release-notes-v1.0.md")
+            QStringLiteral("release-notes-v1.1.md")
         };
         spec.interactive = true;
+        spec.allowTrustPin = true;
     } else if (spec.mode == 1) {
         spec.title = QStringLiteral("Connected to Studio-Workstation");
-        spec.subtitle = QStringLiteral("Mutually authenticated TLS 1.3 session established");
-        spec.authStatusText = QStringLiteral("Authenticated");
+        spec.subtitle = QStringLiteral("Authenticated encrypted transfer channel established");
+        spec.authStatusText = QStringLiteral("Confirmed");
         spec.verified = true;
         spec.interactive = false;
+    } else if (spec.mode == 3) {
+        spec.sessionId = QStringLiteral("preview-pending");
+        spec.title = QStringLiteral("Studio-Workstation");
+        spec.subtitle = QStringLiteral("Waiting for recipient approval");
+        spec.authStatusText = QStringLiteral("Pending Approval");
+        spec.sasCode = QStringLiteral("482 915");
+        spec.verified = true;
+        spec.fileCount = 2;
+        spec.totalSizeText = QStringLiteral("6.2 MiB");
+        spec.filePreviewNames = QStringList{
+            QStringLiteral("design-spec.pdf"),
+            QStringLiteral("vector-icons.zip")
+        };
+        spec.interactive = true;
+        spec.senderPending = true;
+        spec.allowTrustPin = false;
     } else {
         spec.title = QStringLiteral("Transfer Verified");
         spec.subtitle = QStringLiteral("3 files (18.4 MiB) — SHA-256 integrity confirmed");
@@ -483,6 +540,8 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
         m_cardWindow->setProperty("totalSizeText", spec.totalSizeText);
         m_cardWindow->setProperty("filePreviewNames", spec.filePreviewNames);
         m_cardWindow->setProperty("interactiveCard", spec.interactive);
+        m_cardWindow->setProperty("senderPendingCard", spec.senderPending);
+        m_cardWindow->setProperty("allowTrustPin", spec.allowTrustPin);
         m_cardWindow->setProperty("reducedMotion", cfg.reducedMotion);
         m_cardWindow->setProperty("totalDurationSec", totalWaveSec);
         m_cardWindow->setProperty("revealDelayMs", cardRevealDelayMs);
@@ -521,6 +580,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
 
         connect(m_cardWindow, SIGNAL(accepted(QString,bool)), this, SIGNAL(requestAccepted(QString,bool)));
         connect(m_cardWindow, SIGNAL(declined(QString)), this, SIGNAL(requestDeclined(QString)));
+        connect(m_cardWindow, SIGNAL(cancelled(QString)), this, SIGNAL(pendingRequestCancelled(QString)));
         connect(m_cardWindow, SIGNAL(finished()), this, SLOT(onCardFinished()));
         m_cardWindow->show();
         if (adapterName == QLatin1String("x11-composited") && !spec.interactive)
@@ -535,11 +595,37 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
 void OverlayController::onOverlayWaveCompleted() {
     m_wavePhaseActive = false;
     m_recordedWaveMs = static_cast<double>(m_totalClock.elapsed());
+    // Snapshot wave frame-pacing metrics immediately so IPC status reflects the completed wave while card awaits decision
+    OverlayMetrics snap;
+    snap.presetUsed = m_activePresetName;
+    snap.displayRefreshHz = m_activeRefreshHz;
+    snap.captureMs = m_activeCaptureMs;
+    snap.firstFrameLatencyMs = m_activeFirstFrameMs;
+    snap.adapterUsed = m_activeAdapterName;
+    snap.blurMode = m_activeBlurMode;
+    snap.durationMs = m_recordedWaveMs;
+    snap.waveDurationMs = m_recordedWaveMs;
+    snap.frameCount = m_frameTimes.size();
+    if (!m_frameTimes.isEmpty()) {
+        double sum = 0.0;
+        for (double d : m_frameTimes) sum += d;
+        const double avgMs = sum / m_frameTimes.size();
+        snap.avgFps = (avgMs > 0.1) ? (1000.0 / avgMs) : 0.0;
+        QList<double> sorted = m_frameTimes;
+        std::sort(sorted.begin(), sorted.end());
+        snap.medianFrameMs = sorted[sorted.size() / 2];
+        const double budgetMs = (m_activeRefreshHz > 10.0) ? (1000.0 / m_activeRefreshHz) : 16.67;
+        const double dropThresh = qMax(14.5, qMax(budgetMs * 1.85, snap.medianFrameMs * 1.85));
+        int drops = 0;
+        for (double d : m_frameTimes) if (d > dropThresh) ++drops;
+        snap.droppedFrames = drops;
+    }
+    m_lastMetrics = snap;
     // Immediately wipe temporary snapshot RAM & release full-screen GPU textures!
     destroyWaveWindowsNow();
     // If card reveal had not started yet (e.g. user clicked early to dismiss frozen snapshot), reveal card now!
     if (m_cardWindow && m_cardWindow->property("revealProgress").toDouble() < 0.05) {
-        m_cardWindow->setProperty("revealProgress", 1.0);
+        QMetaObject::invokeMethod(m_cardWindow, "revealNow");
     }
 }
 
@@ -612,9 +698,12 @@ void OverlayController::dismissActive(bool gracefulFade) {
         }
         if (m_cardWindow)
             QMetaObject::invokeMethod(m_cardWindow, "dismiss");
-        QTimer::singleShot(280, this, [this]() { destroyAllWindowsNow(); });
+        QTimer::singleShot(420, this, [this]() {
+            if (isActive())
+                onCardFinished();
+        });
     } else {
-        destroyAllWindowsNow();
+        onCardFinished();
     }
 }
 

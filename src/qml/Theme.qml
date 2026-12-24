@@ -25,6 +25,7 @@ QtObject {
     readonly property color surface: useCaelestia ? cael.surfaceContainer : (isDark ? "#111b26" : "#ffffff")
     readonly property color surfaceElevated: useCaelestia ? cael.surfaceContainerHigh : (isDark ? "#172432" : "#f6fafd")
     readonly property color border: useCaelestia ? cael.outline : (isDark ? "#233446" : "#d0dee9")
+    readonly property color borderStrong: useCaelestia ? cael.outline : (isDark ? "#2f465e" : "#b5c8d8")
     readonly property color borderSubtle: Qt.rgba(border.r, border.g, border.b, isDark ? 0.55 : 0.65)
 
     // Typography (WCAG AA+ contrast verified across dark & light)

@@ -18,19 +18,23 @@ src/
 │   ├── Protocol.{h,cpp}   # ZDRP v1 framing, multiplexed ChunkData, ReplayGuard, RateLimiter, QR URI
 │   ├── SafeFs.{h,cpp}     # Path sanitization, lstat symlink rejection, statvfs check, SHA-256
 │   ├── Discovery.{h,cpp}  # Event-driven Avahi mDNS (_zendrop._tcp) + LAN UDP multicast fallback
-│   ├── TransferEngine.*   # Non-blocking OpenSSL 3 TLS 1.3 mTLS over QTcpSocket + memory BIOs
+│   ├── TransferEngine.*   # Non-blocking OpenSSL 3 TLS 1.3 mTLS over QTcpSocket + memory BIOs (Nearby LAN)
+│   ├── WormholeEngine.*   # Lazy on-demand C++20 Magic Wormhole engine (SPAKE2-Ed25519 + SecretBox + Direct/Relay Transit)
+│   ├── WormholeWordlist.h # Canonical 256-pair PGP odd/even syllable word list
+│   ├── LocalWormholeServer.* # Isolated RFC 6455 Mailbox v1 + TCP Transit Relay server for offline validation
 │   ├── Environment.*      # Runtime distro, DE, X11/Wayland, compositor, DND, lock & fullscreen probe
 │   └── SingleInstance.*   # QLocalServer IPC preventing duplicate listeners & handling Thunar %F
-├── overlay/               # Platform-specific full-display 4-stage fluid animation adapters
-│   ├── OverlayController.*      # Lifecycle, DND/lock/fullscreen gates, coalescing, frame-pacing telemetry
-│   ├── WaylandOverlayAdapter.*  # dlopen(libLayerShellQtInterface.so.6) + Hyprland UNIX IPC blur rule
-│   ├── X11OverlayAdapter.*      # ARGB composited X11 + XFixes ShapeInput click-through + fallback
+├── overlay/               # Platform-specific full-display frosted-glass ripple & top-center dropdown panel adapters
+│   ├── OverlayController.*      # Lifecycle, DND/lock/fullscreen gates, both-endpoint modes (recv/send/confirm), 144Hz telemetry
+│   ├── WaylandOverlayAdapter.*  # dlopen(libLayerShellQtInterface.so.6) + AnchorTop centered dropdown panel
+│   ├── X11OverlayAdapter.*      # ARGB composited X11 + top-center dropdown geometry + XFixes click-through
 │   └── CaelestiaThemeAdapter.*  # Optional live QFileSystemWatcher on ~/.local/state/caelestia/scheme.json
 ├── ui/                    # Qt Quick application controller & zero-dependency QR Model 2 SVG encoder
 ├── cli/                   # Headless CLI subcommands sharing libzendrop_core
-└── qml/                   # Native Qt 6 QML views + decoupled FluidOverlay.qml & OverlayCard.qml
+└── qml/                   # Native Qt 6 QML views (Nearby, RemoteView, Transfers, Trust, Settings) + FluidOverlay & OverlayCard
 shaders/
-└── fluid_wave.frag        # Precompiled via Qt 6 qsb into multi-target SPIR-V / GLSL .qsb resource
+├── gaussian_blur.frag     # Precompiled via Qt 6 qsb into 2-stage separable Gaussian frosted-glass pyramid .qsb
+└── fluid_wave.frag        # Precompiled via Qt 6 qsb into solitary top-center refractive water-ripple .qsb
 ```
 
 ## 3. Single Refractive Water-Droplet Ripple & Event-Scoped Dual-Surface Overlay Architecture (`ADR-002`)

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgA" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#121A24"/>
+      <stop offset="100%" stop-color="#0A0F16"/>
+    </linearGradient>
+    <linearGradient id="epUpper" x1="112" y1="112" x2="400" y2="312" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2F2FC"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="epLower" x1="112" y1="200" x2="400" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Restrained Matte Charcoal Squircle Container -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgA)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="106.5" fill="none" stroke="#1F2E40" stroke-width="3"/>
+
+  <!--
+    Concept A (Refined Pentagram-grade Two-Form Negative-Space Z):
+    Outer 292x292 rounded square [110..402, 110..402] divided into EXACTLY TWO
+    180°-rotationally-symmetric connected endpoint forms by a single continuous
+    liquid-meniscus 'Z' negative-space channel flowing from left to right:
+      - Z top channel: y = 156..202 from x = 110 to ~338
+      - Z diagonal channel: (338, 179) -> (174, 333) [46px wide]
+      - Z bottom channel: y = 310..356 from ~174 to x = 402
+  -->
+
+  <!-- Endpoint 1 (Upper-Right Unified Form: Top Horizon + Right Flank) -->
+  <path fill="url(#epUpper)" d="
+    M 110 133
+    C 110 120 120 110 133 110
+    H 342
+    C 375 110 402 137 402 170
+    V 288
+    C 402 301 392 310 379 310
+    H 250
+    C 233 310 225 289 238 277
+    L 347 177
+    C 356 169 350 154 338 154
+    H 131
+    C 119 154 110 145 110 133
+    Z"/>
+
+  <!-- Endpoint 2 (Lower-Left Unified Form: Exact 180° C2 rotation around (256, 256)) -->
+  <path fill="url(#epLower)" d="
+    M 402 379
+    C 402 392 392 402 379 402
+    H 170
+    C 137 402 110 375 110 342
+    V 224
+    C 110 211 120 202 133 202
+    H 262
+    C 279 202 287 223 274 235
+    L 165 335
+    C 156 343 162 358 174 358
+    H 381
+    C 393 358 402 367 402 379
+    Z"/>
+</svg>

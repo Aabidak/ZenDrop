@@ -3,6 +3,20 @@
 All notable changes to ZenDrop are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0-remote] - 2026-12-24
+
+### Added
+- **Optional Magic Wormhole Remote File-Sharing Backend (`WormholeEngine` + `LocalWormholeServer`):**
+  - Native C++20 wire-compatible Magic Wormhole implementation (`SPAKE2-Symmetric` over Ed25519 via lazy `dlopen("libsodium.so.26")`, OpenSSL 3 `HKDF-SHA256`, `XSalsa20-Poly1305` NaCl SecretBox, 256-pair PGP odd/even wordlist one-time codes, RFC 6455 WebSocket Mailbox v1 client, Direct P2P TCP Transit negotiation with Encrypted Transit Relay fallback, multi-file/directory `zlib` Deflate ZIP staging with `SafeFs` symlink/traversal containment, and end-to-end streaming `EVP_sha256()` verification).
+  - Lazy on-demand initialization (`ensureRemoteEngine()`): zero permanent additional daemon, zero background remote discovery loop, and zero open remote sockets until the user creates an invitation or submits a connection code.
+  - Configurable Mailbox URL, Transit Relay endpoint, Direct P2P toggle, Relay fallback toggle, code word count (`2–4`), and one-time invitation TTL (`5–1800 s`).
+- **Synchronized Both-Endpoint Connection Experience & Top-Center Dropdown Panel (`A–G`):**
+  - Replaced the corner notification card with a horizontally centered floating top-center dropdown panel (`WaylandOverlayAdapter` `AnchorTop`, `X11OverlayAdapter` top-center screen geometry, `OverlayCard.qml`) originating entirely outside the top display edge (`y < 0`), descending smoothly after the preserved top-center `(0.50, 0.00)` liquid-glass water ripple (`Easing.OutBack`, `overshoot: 0.34`), and retracting smoothly upward (`Easing.InCubic`) upon confirmation, decline, or cancellation.
+  - Synchronized protocol-event triggers on both sender (pending approval mode) and receiver (file preview + `Accept` / `Decline`), followed by a single confirmation ripple on both endpoints strictly upon authenticated Transit channel establishment (`"go\n"`) before file bytes stream.
+- **Enterprise-Quality UI & Regenerated Negative-Space `Z` Brand Identity:**
+  - Dedicated `RemoteView.qml` (`Send Invitation` & `Receive with Code` workflows, PGP word autocomplete suggestions, live countdown, transport badge, verification code, and accessible in-app acceptance fallback when animations/overlays are disabled or suppressed).
+  - Regenerated geometric **Negative-Space `Z`** brand identity (`io.github.zendrop.ZenDrop.svg`, dark/light logos, symbolic tray icons, and `16–512 px` `hicolor` PNGs) replacing the v1.0.0 water-droplet mark across ZenDrop, Caelestia's app drawer, Thunar, and XFCE.
+
 ## [1.0.0] - 2026-12-24
 
 ### Added

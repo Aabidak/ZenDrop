@@ -13,6 +13,7 @@ ApplicationWindow {
     color: theme.bg
 
     property int currentTab: 0
+    property string initialRemoteSubmode: "send"
     property string selectedConflictPolicy: App.settings.conflictPolicy || "keep_both"
     readonly property bool zendropOn: App.settings.zendropEnabled !== false
     property bool shuttingDown: false
@@ -99,10 +100,11 @@ ApplicationWindow {
                     }
                 }
 
-                // Navigation items (focusable for keyboard Tab navigation)
+                // Navigation items (focusable for keyboard Tab navigation; indices 0..4 preserved for CLI compatibility, 5 = Remote)
                 Repeater {
                     model: [
                         { idx: 0, glyph: "◎", label: "Nearby", badge: App.peers.length > 0 ? String(App.peers.length) : "" },
+                        { idx: 5, glyph: "⇄", label: "Remote", badge: App.remoteState.active ? "1" : "" },
                         { idx: 1, glyph: "↗", label: "Send Files", badge: App.selectedFiles.length > 0 ? String(App.selectedFiles.length) : "" },
                         { idx: 2, glyph: "⇅", label: "Transfers", badge: App.transfers.length > 0 ? String(App.transfers.length) : "" },
                         { idx: 3, glyph: "◈", label: "Trusted Devices", badge: App.trustedPeers.length > 0 ? String(App.trustedPeers.length) : "" },
@@ -310,6 +312,21 @@ ApplicationWindow {
                     sourceComponent: SendView {
                         theme: win.theme
                         onChooseDeviceRequested: win.currentTab = 0
+                        onShareRemotelyRequested: {
+                            win.initialRemoteSubmode = "send"
+                            win.currentTab = 5
+                        }
+                    }
+                }
+                Loader {
+                    anchors.fill: parent
+                    active: !win.shuttingDown && win.currentTab === 5
+                    visible: active
+                    sourceComponent: RemoteView {
+                        theme: win.theme
+                        remoteSubmode: win.initialRemoteSubmode
+                        onSwitchToNearbyRequested: win.currentTab = 0
+                        onOpenTransfersRequested: win.currentTab = 2
                     }
                 }
                 Loader {
@@ -382,7 +399,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                     }
                     Text {
-                        text: (App.pendingRequest.trusted ? "Trusted device" : (App.pendingRequest.qrVerified ? "QR-verified device" : "Unverified nearby peer")) +
+                        text: (Boolean(App.pendingRequest.isRemote) ? "Remote · Magic Wormhole PAKE" : (App.pendingRequest.trusted ? "Trusted device" : (App.pendingRequest.qrVerified ? "QR-verified device" : "Unverified nearby peer"))) +
                               ((App.pendingRequest.fileCount || 0) > 0
                                ? (" · " + App.pendingRequest.fileCount + " file(s) · " + App.pendingRequest.totalSizeText)
                                : " · Encrypted session request")
@@ -440,7 +457,7 @@ ApplicationWindow {
             }
 
             CheckBox {
-                visible: !Boolean(App.pendingRequest.trusted)
+                visible: !Boolean(App.pendingRequest.trusted) && !Boolean(App.pendingRequest.isRemote)
                 checked: inAppRequestPopup.trustCheck
                 onToggled: inAppRequestPopup.trustCheck = checked
                 text: "Remember this device"

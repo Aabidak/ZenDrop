@@ -42,6 +42,8 @@ int main(int argc, char* argv[]) {
     int previewWaveMode = -1;
     int previewFreezeMs = -1;
     int initialTab = -1;
+    QString initialRemoteSubmode;
+    QString winGeometrySpec;
     for (int i = 1; i < rawArgs.size(); ++i) {
         const QString& a = rawArgs[i];
         if (afterEndOfOptions) {
@@ -59,6 +61,10 @@ int main(int argc, char* argv[]) {
             previewFreezeMs = rawArgs[++i].toInt();
         } else if (a == QLatin1String("--tab") && i + 1 < rawArgs.size()) {
             initialTab = rawArgs[++i].toInt();
+        } else if (a == QLatin1String("--remote-submode") && i + 1 < rawArgs.size()) {
+            initialRemoteSubmode = rawArgs[++i].trimmed().toLower();
+        } else if (a == QLatin1String("--geometry") && i + 1 < rawArgs.size()) {
+            winGeometrySpec = rawArgs[++i].trimmed();
         } else if (a == QLatin1String("send") || a == QLatin1String("--gui")) {
             continue;
         } else if (!a.startsWith(QLatin1Char('-'))) {
@@ -151,6 +157,39 @@ int main(int argc, char* argv[]) {
     SingleInstance singleInst;
     singleInst.startListening();
     singleInst.setStatusProvider([&controller]() { return controller.liveStatusJson(); });
+    singleInst.setCustomCommandHandler([&controller, &overlayController](const QJsonObject& cmd) {
+        const QString act = cmd.value(QStringLiteral("action")).toString();
+        QJsonObject r{{QStringLiteral("ok"), true}};
+        if (act == QLatin1String("remote_invite")) {
+            QStringList paths;
+            for (const QJsonValue& v : cmd.value(QStringLiteral("paths")).toArray())
+                if (!v.toString().isEmpty()) paths.append(v.toString());
+            if (!paths.isEmpty()) controller.addLocalPaths(paths);
+            controller.createRemoteInvitation();
+        } else if (act == QLatin1String("remote_join")) {
+            controller.joinRemoteCode(cmd.value(QStringLiteral("code")).toString());
+        } else if (act == QLatin1String("remote_accept")) {
+            const QString sid = controller.remoteStateMap().value(QStringLiteral("sessionId")).toString();
+            controller.acceptIncomingRequest(sid, false);
+        } else if (act == QLatin1String("remote_decline")) {
+            const QString sid = controller.remoteStateMap().value(QStringLiteral("sessionId")).toString();
+            controller.declineIncomingRequest(sid);
+        } else if (act == QLatin1String("remote_cancel")) {
+            controller.cancelRemoteSession();
+        } else if (act == QLatin1String("overlay_metrics")) {
+            const OverlayMetrics m = overlayController.lastMetrics();
+            r[QStringLiteral("frames")] = m.frameCount;
+            r[QStringLiteral("droppedFrames")] = m.droppedFrames;
+            r[QStringLiteral("avgFps")] = m.avgFps;
+            r[QStringLiteral("medianFrameMs")] = m.medianFrameMs;
+            r[QStringLiteral("adapter")] = m.adapterUsed;
+            r[QStringLiteral("blurMode")] = m.blurMode;
+            r[QStringLiteral("suppressed")] = m.suppressed;
+        } else {
+            r[QStringLiteral("ok")] = false;
+        }
+        return r;
+    });
     QObject::connect(&singleInst, &SingleInstance::sendFilesRequested, &controller, &AppController::preloadSharedPaths);
     QObject::connect(&singleInst, &SingleInstance::activateRequested, &controller, &AppController::showMainWindow);
 
@@ -176,8 +215,16 @@ int main(int argc, char* argv[]) {
     if (!initialPaths.isEmpty())
         controller.preloadSharedPaths(initialPaths);
 
+    if (mainWindow && !winGeometrySpec.isEmpty()) {
+        const QStringList gp = winGeometrySpec.split(QLatin1Char(','));
+        if (gp.size() == 4)
+            mainWindow->setGeometry(gp[0].toInt(), gp[1].toInt(), gp[2].toInt(), gp[3].toInt());
+    }
+
     if (initialTab >= 0) {
-        QTimer::singleShot(150, &controller, [&controller, initialTab]() {
+        QTimer::singleShot(150, &controller, [&controller, &mainWindow, initialTab, initialRemoteSubmode]() {
+            if (mainWindow && !initialRemoteSubmode.isEmpty())
+                mainWindow->setProperty("initialRemoteSubmode", initialRemoteSubmode);
             emit controller.navigateToTab(initialTab);
         });
     }
@@ -209,10 +256,19 @@ int main(int argc, char* argv[]) {
                 QTimer::singleShot(20, &app, &QCoreApplication::quit);
             }
         });
-        QTimer::singleShot(250, &controller, [&controller, previewWaveMode, previewFreezeMs]() {
+        QTimer::singleShot(250, &controller, [&controller, &overlayController, previewWaveMode, previewFreezeMs]() {
             controller.previewFluidWave(previewWaveMode, previewFreezeMs);
+            if (previewFreezeMs < 0 && (previewWaveMode == 0 || previewWaveMode == 3)) {
+                QTimer::singleShot(2850, &overlayController, [&overlayController]() {
+                    overlayController.dismissActive(true);
+                });
+            }
         });
     }
 
-    return app.exec();
+    const int exitCode = app.exec();
+    overlayController.dismissActive(false);
+    overlayController.attachQmlEngine(nullptr);
+    qmlEngine.reset();
+    return exitCode;
 }

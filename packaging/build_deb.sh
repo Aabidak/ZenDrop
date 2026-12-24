@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
 DIST_DIR="${ROOT_DIR}/dist"
 STAGE_DIR="${DIST_DIR}/pkg_stage"
-VERSION="1.0.0"
+VERSION="1.1.0"
 ARCH="$(dpkg --print-architecture)"
 DEB_NAME="zendrop_${VERSION}_${ARCH}.deb"
 SRC_TAR="zendrop-${VERSION}-src.tar.gz"
@@ -37,16 +37,16 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6, libstdc++6, libqt6core6t64 | libqt6core6, libqt6gui6, libqt6widgets6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, libqt6network6, libqt6dbus6, libqt6svg6, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-effects, libssl3t64 | libssl3, libsqlite3-0, libx11-6, libxfixes3, libwayland-client0
-Recommends: avahi-utils, liblayershellqtinterface6
+Depends: libc6, libstdc++6, libqt6core6t64 | libqt6core6, libqt6gui6, libqt6widgets6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, libqt6network6, libqt6dbus6, libqt6svg6, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-effects, libssl3t64 | libssl3, libsqlite3-0, zlib1g, libx11-6, libxfixes3, libwayland-client0
+Recommends: avahi-utils, liblayershellqtinterface6, libsodium26 | libsodium23
 Maintainer: ZenDrop Maintainers <maintainers@zendrop.invalid>
 Homepage: https://github.com/zendrop-project/zendrop
-Description: Lightweight Linux-native TLS 1.3 nearby file sharing
+Description: Lightweight Linux-native nearby (TLS 1.3) and remote (Magic Wormhole) file sharing
  ZenDrop enables fast, mutually authenticated TLS 1.3 file and folder sharing
- across nearby Linux desktops (XFCE/X11 and Hyprland/Wayland) over local LAN
- without cloud accounts, telemetry, or internet access. Includes a GPU-rendered
- full-display top-center solitary refractive water-ripple connection transition,
- CLI, and optional reversible Thunar file-manager integration.
+ across nearby Linux desktops (XFCE/X11 and Hyprland/Wayland) plus optional
+ open-source Magic Wormhole one-time-code remote transfers without accounts,
+ telemetry, or paid infrastructure. Includes a synchronized GPU-rendered
+ top-center frosted-glass water-ripple & floating connection panel experience.
 EOF
 
 find "${STAGE_DIR}" -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
@@ -132,6 +132,9 @@ cat > "${DIST_DIR}/${SBOM_FILE}" <<EOF
 }
 EOF
 
-(cd "${DIST_DIR}" && sha256sum "${DEB_NAME}" "${SRC_TAR}" "${SBOM_FILE}" > SHA256SUMS)
+if [[ -f "${DIST_DIR}/SHA256SUMS" && ! -f "${DIST_DIR}/SHA256SUMS_v1.0.0" ]]; then
+    cp -p "${DIST_DIR}/SHA256SUMS" "${DIST_DIR}/SHA256SUMS_v1.0.0"
+fi
+(cd "${DIST_DIR}" && sha256sum "${DEB_NAME}" "${SRC_TAR}" "${SBOM_FILE}" > "SHA256SUMS_v${VERSION}" && cp -p "SHA256SUMS_v${VERSION}" SHA256SUMS)
 echo "Packaging complete:"
-cat "${DIST_DIR}/SHA256SUMS"
+cat "${DIST_DIR}/SHA256SUMS_v${VERSION}"

@@ -15,9 +15,10 @@
 2. **Signature Frosted Liquid-Glass Water-Ripple Transition**
    - Precompiled Qt RHI / QSB 2-stage separable Gaussian spatial frosted-glass diffusion (`0–400 ms`) followed by a single top-center `(0.50, 0.00)` compact-support $C^3$ radial water-droplet refraction wave (`400–1700 ms`) and smooth clarity restoration (`1700–2050 ms`) synchronized to native 60–144 Hz displays.
    - Instant safety dismissal upon user click/scroll or underlying window/workspace/monitor changes, plus zero permanent fullscreen framebuffers.
-3. **Minimalist Native Qt 6 Desktop Application, Tray & CLI**
-   - Clean 5-view native Qt Quick interface (`Nearby`, `Send Files`, `Transfers`, `Trusted Devices`, `Settings`) with Caelestia wallpaper-adaptive theme integration and a standalone ocean-glass dark/light palette for XFCE.
-   - Lightweight system tray (`Open ZenDrop`, `ZenDrop Enabled`, `Visible to Nearby Devices`, live transfer status, `Quit ZenDrop`) with lazy QML loading in `--background` mode.
+3. **Minimalist Native Qt 6 Desktop Application, Tray, CLI & Optional Remote Sharing**
+   - Clean 6-view native Qt Quick interface (`Nearby`, `Remote`, `Send Files`, `Transfers`, `Trusted Devices`, `Settings`) with regenerated **Negative-Space `Z`** geometric brand identity, Caelestia wallpaper-adaptive theme integration, and a standalone ocean-glass dark/light palette for XFCE.
+   - Optional open-source Magic Wormhole Remote Sharing (`SPAKE2-Ed25519` + `XSalsa20-Poly1305` SecretBox, one-time PGP word codes, Direct P2P + configurable encrypted relay fallback, and synchronized both-endpoint frosted-glass ripple + floating top-center dropdown connection panel).
+   - Lightweight system tray (`Open ZenDrop`, `ZenDrop Enabled`, `Visible to Nearby Devices`, live transfer status, `Quit ZenDrop`) with lazy QML and lazy remote-backend loading.
    - Full headless CLI (`zendrop discover`, `send`, `receive`, `status`, `history`, `trust`, `settings`) and reversible Thunar context-menu integration (`Send Nearby with ZenDrop` using safe `zendrop send -- %F` argv passing).
 
 ---

@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <path d="M 8 1.4 C 8 1.4, 4.4 5.8, 4.4 8.1 C 4.4 10.09, 6.01 11.7, 8 11.7 C 9.99 11.7, 11.6 10.09, 11.6 8.1 C 11.6 5.8, 8 1.4, 8 1.4 Z"
-        fill="#DFEEF8"/>
-  <path d="M 2.3 11.9 C 4.6 14.5, 11.4 14.5, 13.7 11.9"
-        fill="none" stroke="#DFEEF8" stroke-width="1.55" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Pure 1-color containerless symbolic monochrome mark: negative-space Z remains 100% legible without any background box! -->
+  <path fill="#E2E8F0" class="ColorScheme-Text" d="M 56 88 C 56 70 70 56 88 56 H 374 C 419 56 456 93 456 138 V 300 C 456 318 442 330 424 330 H 248 C 224 330 213 301 231 285 L 380 148 C 393 137 385 116 368 116 H 85 C 68 116 56 104 56 88 Z"/>
+  <path fill="#E2E8F0" class="ColorScheme-Text" d="M 456 424 C 456 442 442 456 424 456 H 138 C 93 456 56 419 56 374 V 212 C 56 194 70 182 88 182 H 264 C 288 182 299 211 281 227 L 132 364 C 119 375 127 396 144 396 H 427 C 444 396 456 408 456 424 Z"/>
 </svg>

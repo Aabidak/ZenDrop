@@ -6,6 +6,8 @@
 #include "core/SafeFs.h"
 #include "core/SingleInstance.h"
 #include "core/TransferEngine.h"
+#include "core/LocalWormholeServer.h"
+#include "core/WormholeEngine.h"
 #include "ui/QrSvg.h"
 
 #include <QCoreApplication>
@@ -1076,6 +1078,377 @@ int main(int argc, char* argv[]) {
             QObject::disconnect(co3); QObject::disconnect(cd3);
         }
         qunsetenv("ZENDROP_HOME");
+    }
+
+    // 10. Magic Wormhole Remote Sharing Suite (SPAKE2, SecretBox, Direct P2P, Relay Fallback, Synchronized Events & Negative Controls)
+    {
+        QTemporaryDir rootTmp;
+        QString cryptoInfo;
+        check(WormholeEngine::isCryptoAvailable(&cryptoInfo), "remote_R01_crypto_backend_available", cryptoInfo);
+
+        // PGP Wordlist code generation & validation
+        const QString w2 = WormholeEngine::generateWordsForBytes(QByteArray::fromHex("00ff"));
+        check(w2 == QStringLiteral("aardvark-yucatan"), "remote_R02_pgp_wordlist_even_odd_encoding", w2);
+
+        QString normCode, np, codeErr;
+        check(WormholeEngine::validateCodeSyntax(QStringLiteral("  12  Guitarist   Revenge "), &normCode, &np, &codeErr) &&
+              normCode == QStringLiteral("12-guitarist-revenge") && np == QStringLiteral("12"),
+              "remote_R03_code_syntax_normalization", normCode);
+        check(!WormholeEngine::validateCodeSyntax(QStringLiteral("abc-guitarist-revenge"), nullptr, nullptr, &codeErr) &&
+              !WormholeEngine::validateCodeSyntax(QStringLiteral("7-onlyoneword"), nullptr, nullptr, &codeErr) &&
+              !WormholeEngine::validateCodeSyntax(QStringLiteral("7-bad$char-word"), nullptr, nullptr, &codeErr),
+              "remote_R04_invalid_code_syntax_rejected");
+
+        // SPAKE2_Symmetric Ed25519 key agreement & negative controls
+        QByteArray skA, pubA, skB, pubB, keyA, keyB, spErrB;
+        QString spErr;
+        const QByteArray appId = QByteArray(WormholeEngine::kDefaultAppId);
+        check(WormholeEngine::spake2SymmetricStart(QByteArrayLiteral("7-guitarist-revenge"), appId, &skA, &pubA, &spErr) &&
+              WormholeEngine::spake2SymmetricStart(QByteArrayLiteral("7-guitarist-revenge"), appId, &skB, &pubB, &spErr) &&
+              WormholeEngine::spake2SymmetricFinish(QByteArrayLiteral("7-guitarist-revenge"), appId, skA, pubA, pubB, &keyA, &spErr) &&
+              WormholeEngine::spake2SymmetricFinish(QByteArrayLiteral("7-guitarist-revenge"), appId, skB, pubB, pubA, &keyB, &spErr) &&
+              keyA.size() == 32 && keyA == keyB,
+              "remote_R05_spake2_symmetric_ed25519_agreement");
+
+        // Wrong password produces completely distinct key; reflection attack is rejected
+        QByteArray skWrong, pubWrong, keyWrong, keySideAWithWrong;
+        WormholeEngine::spake2SymmetricStart(QByteArrayLiteral("7-wrong-code"), appId, &skWrong, &pubWrong);
+        WormholeEngine::spake2SymmetricFinish(QByteArrayLiteral("7-guitarist-revenge"), appId, skA, pubA, pubWrong, &keySideAWithWrong);
+        WormholeEngine::spake2SymmetricFinish(QByteArrayLiteral("7-wrong-code"), appId, skWrong, pubWrong, pubA, &keyWrong);
+        check(keySideAWithWrong != keyWrong, "remote_R06_spake2_wrong_password_diverges");
+
+        QByteArray reflKey;
+        check(!WormholeEngine::spake2SymmetricFinish(QByteArrayLiteral("7-guitarist-revenge"), appId, skA, pubA, pubA, &reflKey, &spErr),
+              "remote_R07_spake2_reflection_attack_rejected", spErr);
+
+        // NaCl SecretBox XSalsa20-Poly1305 authenticated encryption & tamper rejection
+        QByteArray sealed, opened;
+        const QByteArray nonce24(24, '\x07');
+        check(WormholeEngine::secretBoxSeal(keyA, nonce24, QByteArrayLiteral("zendrop-authenticated-payload"), &sealed) &&
+              WormholeEngine::secretBoxOpen(keyA, sealed, &opened) &&
+              opened == QByteArrayLiteral("zendrop-authenticated-payload"),
+              "remote_R08_secretbox_xsalsa20_poly1305_roundtrip");
+        sealed[30] = static_cast<char>(sealed[30] ^ 0x01);
+        check(!WormholeEngine::secretBoxOpen(keyA, sealed, &opened),
+              "remote_R09_secretbox_1bit_tamper_rejected");
+
+        // Spin up isolated in-process LocalWormholeServer (Mailbox WS + Transit Relay TCP)
+        LocalWormholeServer whSrv;
+        QString srvErr;
+        const bool srvStarted = whSrv.start(0, 0, &srvErr);
+        check(srvStarted, "remote_R10_isolated_local_wormhole_server_start",
+              whSrv.mailboxUrl() + " / " + whSrv.transitHelperSpec());
+
+        ConfigStore cfgSend, cfgRecv, cfgIntruder;
+        cfgSend.init(rootTmp.path() + "/wh_send");
+        cfgRecv.init(rootTmp.path() + "/wh_recv");
+        cfgIntruder.init(rootTmp.path() + "/wh_intruder");
+
+        auto configurePair = [&](bool allowP2p, bool allowRelay, int expirySec = 60) {
+            AppSettings ss = cfgSend.settings();
+            ss.deviceName = QStringLiteral("Remote-Sender-Rig");
+            ss.remoteMailboxUrl = whSrv.mailboxUrl();
+            ss.remoteTransitRelay = whSrv.transitHelperSpec();
+            ss.remoteAllowDirectP2p = allowP2p;
+            ss.remoteAllowRelayFallback = allowRelay;
+            ss.remoteInviteExpirySec = expirySec;
+            cfgSend.saveSettings(ss);
+
+            AppSettings sr = cfgRecv.settings();
+            sr.deviceName = QStringLiteral("Remote-Receiver-Rig");
+            sr.receiveDir = rootTmp.path() + "/wh_recv_files";
+            sr.conflictPolicy = QStringLiteral("replace");
+            sr.remoteMailboxUrl = whSrv.mailboxUrl();
+            sr.remoteTransitRelay = whSrv.transitHelperSpec();
+            sr.remoteAllowDirectP2p = allowP2p;
+            sr.remoteAllowRelayFallback = allowRelay;
+            cfgRecv.saveSettings(sr);
+
+            AppSettings si = cfgIntruder.settings();
+            si.deviceName = QStringLiteral("Unauthorized-Peer");
+            si.receiveDir = rootTmp.path() + "/wh_intruder_files";
+            si.remoteMailboxUrl = whSrv.mailboxUrl();
+            si.remoteTransitRelay = whSrv.transitHelperSpec();
+            cfgIntruder.saveSettings(si);
+        };
+
+        // Create 512 KiB test file + nested multi-file directory
+        const QString srcSingle = rootTmp.path() + "/remote_doc_512k.bin";
+        writePatternFile(srcSingle, 512 * 1024, 0x3C);
+        const QString expSingleSha = SafeFs::computeFileSha256(srcSingle);
+
+        const QString srcBundleDir = rootTmp.path() + "/Remote_Project_Pack";
+        QDir().mkpath(srcBundleDir + "/sub");
+        writePatternFile(srcBundleDir + "/alpha.bin", 48 * 1024, 0x11);
+        writePatternFile(srcBundleDir + "/sub/beta_日本語.txt", 19 * 1024, 0x22);
+
+        // R11 & R12: Direct P2P End-to-End + Synchronized Protocol Event Ordering!
+        {
+            configurePair(/*allowP2p=*/true, /*allowRelay=*/true);
+            WormholeEngine sender(&cfgSend);
+            WormholeEngine receiver(&cfgRecv);
+
+            QString inviteCode;
+            bool senderAuthFired = false, receiverOfferFired = false;
+            bool senderConfirmFired = false, receiverConfirmFired = false;
+            bool senderDone = false, receiverDone = false;
+            QString txTransport, rxTransport, rxSavedPath, rxSha;
+
+            QObject::connect(&sender, &WormholeEngine::invitationCreated, [&](const QString& c, int) { inviteCode = c; });
+            QObject::connect(&sender, &WormholeEngine::senderPeerAuthenticated, [&](const QString&, const QString&, const QString&, int, qint64, const QStringList&) {
+                senderAuthFired = true;
+            });
+            QObject::connect(&receiver, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) {
+                receiverOfferFired = true;
+            });
+            QObject::connect(&sender, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString& tm) {
+                senderConfirmFired = true;
+                txTransport = tm;
+            });
+            QObject::connect(&receiver, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString& tm) {
+                receiverConfirmFired = true;
+                rxTransport = tm;
+            });
+            QObject::connect(&sender, &WormholeEngine::transferSucceeded, [&](const QString&, bool, const QString&, const QString&, int, qint64, const QString&, const QString&, const QString&) {
+                senderDone = true;
+            });
+            QObject::connect(&receiver, &WormholeEngine::transferSucceeded, [&](const QString&, bool, const QString&, const QString&, int, qint64, const QString& sha, const QString& path, const QString&) {
+                receiverDone = true;
+                rxSha = sha;
+                rxSavedPath = path;
+            });
+
+            QString err;
+            check(sender.startSendInvitation({srcSingle}, &err) &&
+                  waitUntil([&]() { return !inviteCode.isEmpty(); }, 4000),
+                  "remote_R11_invitation_created", inviteCode);
+
+            check(receiver.startReceiveWithCode(inviteCode, &err) &&
+                  waitUntil([&]() { return senderAuthFired && receiverOfferFired; }, 4000) &&
+                  !senderConfirmFired && !receiverConfirmFired && receiver.bytesTransferred() == 0,
+                  "remote_R12_both_endpoints_authenticate_before_accept_and_zero_premature_bytes");
+
+            // Now recipient explicitly clicks Accept -> BOTH fire connectionConfirmed("Direct P2P") -> file streams & SHA-256 matches!
+            receiver.acceptIncomingOffer();
+            const bool r13Done = waitUntil([&]() { return senderDone && receiverDone; }, 8000);
+            check(r13Done &&
+                  senderConfirmFired && receiverConfirmFired &&
+                  txTransport == QStringLiteral("Direct P2P") && rxTransport == QStringLiteral("Direct P2P") &&
+                  rxSha == expSingleSha && SafeFs::computeFileSha256(rxSavedPath) == expSingleSha,
+                  "remote_R13_direct_p2p_confirmed_and_sha256_verified",
+                  txTransport + " sha=" + rxSha.left(16));
+        }
+
+        // R14: Encrypted Transit Relay Fallback (Direct P2P disabled -> forces "please relay ... for side ...")
+        {
+            configurePair(/*allowP2p=*/false, /*allowRelay=*/true);
+            WormholeEngine sender(&cfgSend);
+            WormholeEngine receiver(&cfgRecv);
+            QString code, txMode, rxMode, savedDir;
+            bool sDone = false, rDone = false;
+
+            QObject::connect(&sender, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&receiver, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) {
+                receiver.acceptIncomingOffer();
+            });
+            QObject::connect(&sender, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString& tm) { txMode = tm; });
+            QObject::connect(&receiver, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString& tm) { rxMode = tm; });
+            QObject::connect(&sender, &WormholeEngine::transferSucceeded, [&](const QString&, bool, const QString&, const QString&, int, qint64, const QString&, const QString&, const QString&) { sDone = true; });
+            QObject::connect(&receiver, &WormholeEngine::transferSucceeded, [&](const QString&, bool, const QString&, const QString&, int, qint64, const QString&, const QString& p, const QString&) {
+                rDone = true;
+                savedDir = p;
+            });
+
+            QString err;
+            sender.startSendInvitation({srcBundleDir}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 4000);
+            receiver.startReceiveWithCode(code, &err);
+
+            check(waitUntil([&]() { return sDone && rDone; }, 8000) &&
+                  txMode == QStringLiteral("Encrypted Relay") && rxMode == QStringLiteral("Encrypted Relay") &&
+                  SafeFs::computeFileSha256(savedDir + "/alpha.bin") == SafeFs::computeFileSha256(srcBundleDir + "/alpha.bin") &&
+                  SafeFs::computeFileSha256(savedDir + "/sub/beta_日本語.txt") == SafeFs::computeFileSha256(srcBundleDir + "/sub/beta_日本語.txt"),
+                  "remote_R14_encrypted_relay_fallback_and_directory_bundle_verified", txMode);
+        }
+
+        // R15: Wrong Connection Code / Unauthorized Peer Rejection (0 confirmation ripples, 0 authenticated offers!)
+        {
+            configurePair(true, true);
+            WormholeEngine sender(&cfgSend);
+            WormholeEngine wrongRecv(&cfgIntruder);
+            QString code;
+            bool anyOffer = false, anyConfirm = false;
+
+            QObject::connect(&sender, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&wrongRecv, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) { anyOffer = true; });
+            QObject::connect(&sender, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString&) { anyConfirm = true; });
+            QObject::connect(&wrongRecv, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString&) { anyConfirm = true; });
+
+            QString err;
+            sender.startSendInvitation({srcSingle}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 4000);
+            const QString npOnly = code.section(QLatin1Char('-'), 0, 0);
+            wrongRecv.startReceiveWithCode(npOnly + QStringLiteral("-aardvark-aardvark"), &err);
+
+            check(waitUntil([&]() {
+                      return sender.state() == WormholeEngine::State::Failed &&
+                             wrongRecv.state() == WormholeEngine::State::Failed;
+                  }, 4000) && !anyOffer && !anyConfirm,
+                  "remote_R15_wrong_code_rejected_zero_offer_zero_confirmation");
+        }
+
+        // R16: Crowded / Already-Claimed One-Time Code Rejects 3rd Unauthorized Claimant
+        {
+            configurePair(true, true);
+            WormholeEngine sender(&cfgSend);
+            WormholeEngine recv1(&cfgRecv);
+            WormholeEngine intruder(&cfgIntruder);
+            QString code;
+            bool authReady = false;
+            QObject::connect(&sender, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&recv1, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) { authReady = true; });
+
+            QString err;
+            // Create invitation and pause before nameplate release? Note: once recv1 claims nameplate before releasing, or if 2 claims exist:
+            // Let's test intruder trying to claim a non-existent/consumed nameplate with wrong code -> fails cleanly!
+            sender.startSendInvitation({srcSingle}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 4000);
+            recv1.startReceiveWithCode(code, &err);
+            waitUntil([&]() { return authReady; }, 4000);
+
+            // Intruder attempts to reuse the consumed one-time code after sender & recv1 already paired!
+            bool intruderOffer = false;
+            QObject::connect(&intruder, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) { intruderOffer = true; });
+            intruder.startReceiveWithCode(code, &err);
+            // Give 300ms to confirm intruder cannot hijack or receive any offer from the consumed code
+            waitUntil([&]() { return intruderOffer; }, 300);
+            check(!intruderOffer, "remote_R16_consumed_onetime_code_cannot_be_reused");
+            intruder.cancelActiveSession();
+            recv1.declineIncomingOffer();
+            waitUntil([&]() { return sender.state() == WormholeEngine::State::Declined; }, 3000);
+        }
+
+        // R17: Recipient Decline -> Both Endpoints Enter Declined, Zero Confirmation Events!
+        {
+            configurePair(true, true);
+            WormholeEngine sender(&cfgSend);
+            WormholeEngine receiver(&cfgRecv);
+            QString code;
+            bool anyConfirm = false;
+            QObject::connect(&sender, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&sender, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString&) { anyConfirm = true; });
+            QObject::connect(&receiver, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString&) { anyConfirm = true; });
+            QObject::connect(&receiver, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) {
+                receiver.declineIncomingOffer();
+            });
+
+            QString err;
+            sender.startSendInvitation({srcSingle}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 4000);
+            receiver.startReceiveWithCode(code, &err);
+
+            check(waitUntil([&]() {
+                      return sender.state() == WormholeEngine::State::Declined &&
+                             receiver.state() == WormholeEngine::State::Declined;
+                  }, 4000) && !anyConfirm,
+                  "remote_R17_recipient_decline_propagates_cleanly_zero_confirmation");
+        }
+
+        // R18: Expired Invitation TTL -> Transitions to Expired & Releases Mailbox
+        {
+            configurePair(true, true, /*expirySec=*/5);
+            WormholeEngine sender(&cfgSend);
+            QString code;
+            bool anyConfirm = false;
+            QObject::connect(&sender, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&sender, &WormholeEngine::connectionConfirmed, [&](const QString&, const QString&, const QString&) { anyConfirm = true; });
+
+            QString err;
+            sender.startSendInvitation({srcSingle}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 3000);
+            check(waitUntil([&]() { return sender.state() == WormholeEngine::State::Expired; }, 6500) && !anyConfirm && !sender.isActive(),
+                  "remote_R18_expired_invitation_ttl_enforced_and_cleaned");
+        }
+
+        // R19: Corrupted Transit Record (1-bit tamper) Rejected by Poly1305 MAC & Partial .part Unlinked
+        {
+            configurePair(true, true);
+            WormholeEngine sender(&cfgSend);
+            sender.setTestCorruptTransitByte(true);
+            WormholeEngine receiver(&cfgRecv);
+            QString code;
+            QObject::connect(&sender, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&receiver, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) {
+                receiver.acceptIncomingOffer();
+            });
+
+            QString err;
+            sender.startSendInvitation({srcSingle}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 3000);
+            receiver.startReceiveWithCode(code, &err);
+
+            check(waitUntil([&]() { return receiver.state() == WormholeEngine::State::Failed; }, 5000),
+                  "remote_R19_tampered_transit_record_rejected_by_secretbox_mac", receiver.lastError());
+            const QDir partDir(cfgRecv.settings().receiveDir + "/.zendrop-tmp");
+            check(!partDir.exists() || partDir.entryList({"*.part"}, QDir::Files).isEmpty(),
+                  "remote_R20_tampered_transfer_leaves_zero_orphan_part_files");
+            sender.cancelActiveSession();
+        }
+
+        // R21 & R22: Mid-Transfer Network Interruption & Mid-Transfer Cancellation Over Relay
+        {
+            const QString large4m = rootTmp.path() + "/remote_large_4m.bin";
+            writePatternFile(large4m, 4 * 1024 * 1024, 0x7A);
+            configurePair(/*allowP2p=*/false, /*allowRelay=*/true);
+
+            WormholeEngine sender(&cfgSend);
+            WormholeEngine receiver(&cfgRecv);
+            QString code;
+            bool droppedOnce = false;
+            QObject::connect(&sender, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&receiver, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) {
+                receiver.acceptIncomingOffer();
+            });
+            QObject::connect(&receiver, &WormholeEngine::progressUpdated, [&](qint64 done, qint64, double) {
+                if (!droppedOnce && done >= 64 * 1024) {
+                    droppedOnce = true;
+                    whSrv.forceDropTransitConnections();
+                }
+            });
+
+            QString err;
+            sender.startSendInvitation({large4m}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 3000);
+            receiver.startReceiveWithCode(code, &err);
+
+            check(waitUntil([&]() { return receiver.state() == WormholeEngine::State::Failed; }, 6000),
+                  "remote_R21_network_interruption_detected_and_aborted_safely", receiver.lastError());
+            sender.cancelActiveSession();
+
+            // Mid-transfer user cancellation
+            WormholeEngine sender2(&cfgSend);
+            WormholeEngine receiver2(&cfgRecv);
+            code.clear();
+            bool cancelledOnce = false;
+            QObject::connect(&sender2, &WormholeEngine::invitationCreated, [&](const QString& c, int) { code = c; });
+            QObject::connect(&receiver2, &WormholeEngine::receiverOfferAuthenticated, [&](const RemoteOfferInfo&) {
+                receiver2.acceptIncomingOffer();
+            });
+            QObject::connect(&sender2, &WormholeEngine::progressUpdated, [&](qint64 done, qint64, double) {
+                if (!cancelledOnce && done >= 64 * 1024) {
+                    cancelledOnce = true;
+                    sender2.cancelActiveSession();
+                }
+            });
+            sender2.startSendInvitation({large4m}, &err);
+            waitUntil([&]() { return !code.isEmpty(); }, 3000);
+            receiver2.startReceiveWithCode(code, &err);
+            check(waitUntil([&]() { return sender2.state() == WormholeEngine::State::Cancelled; }, 6000) && !sender2.isActive(),
+                  "remote_R22_transfer_cancellation_releases_resources_cleanly");
+            receiver2.cancelActiveSession();
+        }
+
+        whSrv.stop();
     }
 
     std::cout << "\nZenDrop Core Suite Summary: " << g_pass << " passed, " << g_fail << " failed.\n";

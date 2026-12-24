@@ -20,6 +20,7 @@ public:
 
     bool startListening(QString* errorOut = nullptr);
     void setStatusProvider(std::function<QJsonObject()> fn) { m_statusProvider = std::move(fn); }
+    void setCustomCommandHandler(std::function<QJsonObject(const QJsonObject&)> fn) { m_customHandler = std::move(fn); }
 
 signals:
     void activateRequested();
@@ -32,6 +33,7 @@ private:
     int m_lockFd = -1;
     QLocalServer* m_server = nullptr;
     std::function<QJsonObject()> m_statusProvider;
+    std::function<QJsonObject(const QJsonObject&)> m_customHandler;
 };
 
 } // namespace zendrop

@@ -63,8 +63,17 @@ public:
                              int fileCount,
                              const QString& totalSizeText,
                              const QStringList& filePreviewNames,
-                             const QString& description);
-    bool showConnectionConfirmed(const QString& peerName);
+                             const QString& description,
+                             bool allowTrustPin = true);
+    bool showSenderPendingApproval(const QString& sessionId,
+                                   const QString& peerName,
+                                   const QString& authStatusText,
+                                   const QString& verifierCode,
+                                   int fileCount,
+                                   const QString& totalSizeText,
+                                   const QStringList& filePreviewNames,
+                                   const QString& description);
+    bool showConnectionConfirmed(const QString& peerName, const QString& channelSubtitle = {});
     bool showTransferComplete(const QString& summary);
     bool showPreviewWave(int mode, int freezeAtMs = -1);
     void dismissActive(bool gracefulFade = true);
@@ -75,6 +84,7 @@ public:
 signals:
     void requestAccepted(const QString& sessionId, bool trustPeer);
     void requestDeclined(const QString& sessionId);
+    void pendingRequestCancelled(const QString& sessionId);
     void overlayFinished(const OverlayMetrics& metrics);
     void fallbackNoticeNeeded(const QString& title, const QString& body);
 
@@ -97,6 +107,8 @@ private:
         QString totalSizeText;
         QStringList filePreviewNames;
         bool interactive = false;
+        bool senderPending = false;
+        bool allowTrustPin = true;
         int freezeAtMs = -1;
     };
 

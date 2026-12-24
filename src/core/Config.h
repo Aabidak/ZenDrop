@@ -39,6 +39,14 @@ struct AppSettings {
     QString preferredInterface; // empty = all LAN interfaces
     QString discoveryViewMode = QStringLiteral("radar"); // radar | list
     quint16 listenPort = 0; // 0 = ephemeral OS port (or fixed port if configured)
+
+    // Optional Magic Wormhole Remote Sharing configuration (lazy-loaded only when Remote is used)
+    QString remoteMailboxUrl = QStringLiteral("wss://relay.magic-wormhole.io/v1");
+    QString remoteTransitRelay = QStringLiteral("tcp:transit.magic-wormhole.io:4001");
+    bool remoteAllowDirectP2p = true;
+    bool remoteAllowRelayFallback = true;
+    int remoteCodeWords = 2;          // 2..4 PGP words (e.g. 7-guitarist-revenge)
+    int remoteInviteExpirySec = 300;  // One-time invitation TTL in seconds
 };
 
 struct TrustedPeer {

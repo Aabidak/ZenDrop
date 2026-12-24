@@ -232,11 +232,11 @@ bool WaylandOverlayAdapter::configureArrivalCardSurface(QWindow* window, QScreen
         return false;
 
     api.setLayer(layerWin, 3); // LayerOverlay
-    api.setAnchors(layerWin, 1 | 8); // AnchorTop (1) | AnchorRight (8)
+    api.setAnchors(layerWin, 1); // AnchorTop (1) ONLY -> horizontally centered at top-center of display!
     api.setExclusiveZone(layerWin, -1);
     if (api.setMargins)
-        api.setMargins(layerWin, QMargins(0, 40, 24, 0));
-    api.setKeyboardInteractivity(layerWin, interactive ? 2 : 0); // OnDemand only for interactive card
+        api.setMargins(layerWin, QMargins(0, 0, 0, 0));
+    api.setKeyboardInteractivity(layerWin, interactive ? 2 : 0); // OnDemand only for interactive panel
     api.setScope(layerWin, QStringLiteral("zendrop-card"));
     if (api.setScreen && screen)
         api.setScreen(layerWin, screen);

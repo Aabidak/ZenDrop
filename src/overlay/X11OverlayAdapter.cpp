@@ -86,8 +86,8 @@ bool X11OverlayAdapter::configureArrivalCardWindow(QWindow* window, QScreen* scr
     if (screen) {
         window->setScreen(screen);
         const QRect sg = screen->geometry();
-        const int w = window->width() > 50 ? window->width() : (interactive ? 392 : 352);
-        window->setPosition(sg.right() - w - 24, sg.top() + 40);
+        const int w = window->width() > 50 ? window->width() : (interactive ? 436 : 384);
+        window->setPosition(sg.left() + (sg.width() - w) / 2, sg.top());
     }
     return true;
 }

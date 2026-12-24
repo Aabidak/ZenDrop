@@ -1,19 +1,25 @@
 # ZenDrop
 
-**Share seamlessly.** — Native, lightweight, mutually authenticated TLS 1.3 nearby file sharing for Linux desktops.
+**Share seamlessly.** — Native, lightweight Linux nearby (TLS 1.3 LAN) and optional remote (Magic Wormhole) file sharing with a synchronized top-center liquid-glass connection experience.
 
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
-> **Independent Project Notice:** ZenDrop is an independent open-source Linux project. It is not affiliated with, endorsed by, or associated with Kali Linux, Offensive Security, Apple, SHAREit, or any commercial entity. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for pre-launch branding/trademark overlap findings.
+> **Independent Project Notice:** ZenDrop is an independent open-source Linux project. It is not affiliated with, endorsed by, or associated with Kali Linux, Offensive Security, Apple, SHAREit, Magic Wormhole maintainers, or any commercial entity. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses, public relay fair-use policies, and branding/trademark overlap findings.
 
 ---
 
 ## Highlights
 
-- **100% Local LAN & Offline-Capable:** Automatic peer discovery via Avahi mDNS/DNS-SD (`_zendrop._tcp`) with admin-scoped LAN multicast fallback (`239.255.77.88:41927`), plus Manual Local IP and Authenticated QR Pairing when multicast is restricted. Zero accounts, zero cloud relays, zero telemetry.
-- **Signature Frosted Liquid-Glass & Solitary Water-Ripple Animation:** GPU-accelerated GLSL 2-stage separable Gaussian spatial frost (`shaders/gaussian_blur.frag`) + optical water-droplet ripple (`shaders/fluid_wave.frag`, precompiled via `qsb` to SPIR-V/GLSL) originating at exact top-center `(0.50, 0.00)` and refracting actual frosted desktop pixels across one continuous radial wavefront (`Signature 2.05s`: `0–400ms` genuine spatial frosted-glass diffusion, `400–1700ms` single radial refractive wave past both bottom corners, `1700–2050ms` smooth clarity restoration & undistorted request card reveal):
-  - **Wayland / Hyprland:** `zwlr_layer_shell_v1` passive Overlay surface (`144.41 FPS`, `0` missed frames) with event-scoped single-frame `zwlr_screencopy_manager_v1` in-memory `memfd` snapshot (`overlay_cursor = 0`), frozen-snapshot click/scroll & window-change immediate dismissal guard, post-wave RAM zero-wipe & GPU FBO release (`0.00 MiB` retained), and Caelestia wallpaper-adaptive card styling.
-  - **X11 / XFCE:** Compositor-aware ARGB overlay with event-scoped single-frame X11 root capture (`QScreen::grabWindow(0)`), `XFixesSetWindowShapeRegion` click-through, and graceful notification fallback when compositing is disabled.
+- **100% Local LAN Nearby Sharing (`ZDRP` v1 — Preserved Intact):** Automatic peer discovery via Avahi mDNS/DNS-SD (`_zendrop._tcp`) with admin-scoped LAN multicast fallback (`239.255.77.88:41927`), Manual Local IP, and Authenticated QR Pairing. Zero accounts, zero telemetry.
+- **Optional Open-Source Remote Sharing (Native C++20 Magic Wormhole):**
+  - Lazily loaded (`dlopen("libsodium.so.26")`) **only** when the user initiates a Remote Send or Receive session — zero permanent background daemon, zero remote sockets when idle or in Nearby mode, zero paid infrastructure, and zero user-facing terminal commands.
+  - One-time PGP 256-word human-memorable connection codes (`<channel>-<even_word>-<odd_word>`), `SPAKE2-Symmetric` (Ed25519) balanced PAKE agreement, `HKDF-SHA256` subkey derivation, NaCl SecretBox (`XSalsa20` + `Poly1305`) authenticated encryption, **Direct P2P TCP** with **Encrypted Transit Relay** fallback, explicit recipient acceptance, and independent streaming `EVP_sha256()` verification.
+  - Fully configurable Mailbox WebSocket URL and Transit Relay endpoint (compatible with self-hosted or permitted community Magic Wormhole infrastructure).
+- **Synchronized Connection Experience & Floating Top-Center Dropdown Panel:**
+  - Precompiled GPU GLSL 2-stage separable Gaussian spatial frost (`shaders/gaussian_blur.frag`) + solitary top-center `(0.50, 0.00)` water-droplet refraction shader (`shaders/fluid_wave.frag`) preserved untouched at native 60–144 Hz VSync.
+  - **Protocol-Event-Driven Both-Endpoint Synchronization:** When the recipient enters the one-time code and PAKE authentication succeeds, **both sender and receiver** play the signature frosted-glass liquid ripple; a floating connection panel descends smoothly from entirely above the top display edge (`y < 0`) to top-center (`Easing.OutBack`, `overshoot: 0.34`), showing pending status on the sender and file preview + `Accept` / `Decline` controls on the receiver. When accepted and the authenticated Transit channel is confirmed, **both endpoints** play **one** confirmation ripple, retract the panel smoothly upward above the top edge, and **only then** stream file data. Declined, expired, unauthenticated, or failed requests never trigger confirmation animations.
+- **Regenerated Negative-Space `Z` Brand Identity:**
+  - Original geometric vector mark formed by two 180°-rotationally-symmetric connected endpoint forms carving a negative-space `'Z'` liquid-meniscus exchange channel (`io.github.zendrop.ZenDrop.svg`, dark/light variants, symbolic tray icons, and `16–512 px` `hicolor` PNGs applied across ZenDrop, Caelestia's app drawer, Thunar, and XFCE).
 - **Security-First Protocol (`ZDRP` v1):**
   - Strict **OpenSSL 3 TLS 1.3 mutual TLS (mTLS)** with locally generated ECDSA P-256 identity keys (`0700` dir / `0600` key).
   - SPKI SHA-256 identity pinning with anti-TOFU-overwrite protection and explicit trust revocation.

@@ -1,6 +1,7 @@
 #include "AppController.h"
 #include "QrSvg.h"
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
@@ -56,6 +57,7 @@ AppController::AppController(Identity* identity,
     connect(m_engine, &TransferEngine::incomingConnectionRequest, this, [this](const PeerSessionInfo& s) {
         m_pendingRequest = s;
         m_hasPendingRequest = true;
+        m_pendingRequestIsRemote = false;
         emit pendingRequestChanged();
 
         // Ensure QML overlay engine is initialized if started in lightweight --background tray mode
@@ -69,7 +71,7 @@ AppController::AppController(Identity* identity,
 
         const QString totalSz = s.previewFileCount > 0 ? formatBytes(s.previewTotalBytes) : QString();
         const QString desc = s.previewFileCount > 0
-            ? QStringLiteral("%1 file(s) · %2 · Code %3").arg(s.previewFileCount).arg(totalSz, s.sasCode)
+            ? QStringLiteral("Nearby TLS 1.3 · Encrypted transfer")
             : (s.trusted
                ? QStringLiteral("Trusted device wants to start an encrypted session.")
                : QStringLiteral("Wants to connect over TLS 1.3 · Code %1").arg(s.sasCode));
@@ -223,8 +225,23 @@ AppController::AppController(Identity* identity,
     if (m_overlay) {
         connect(m_overlay, &OverlayController::requestAccepted, this, &AppController::acceptIncomingRequest);
         connect(m_overlay, &OverlayController::requestDeclined, this, &AppController::declineIncomingRequest);
+        connect(m_overlay, &OverlayController::pendingRequestCancelled, this, [this](const QString& sid) {
+            if (sid.startsWith(QLatin1String("rm-")))
+                cancelRemoteSession();
+            else
+                cancelOutgoingConnection();
+        });
         connect(m_overlay, &OverlayController::fallbackNoticeNeeded, this, &AppController::sendDesktopNotification);
     }
+
+    m_remoteCountdownTimer.setInterval(1000);
+    connect(&m_remoteCountdownTimer, &QTimer::timeout, this, [this]() {
+        if (m_wormhole && m_wormhole->state() == WormholeEngine::State::InvitationReady) {
+            emit remoteChanged();
+        } else {
+            m_remoteCountdownTimer.stop();
+        }
+    });
 
     syncTrustToDiscovery();
 }
@@ -349,6 +366,8 @@ void AppController::applyRuntimeNetworkPolicy() {
     if (!s.zendropEnabled) {
         m_discovery->stopAll();
         m_engine->stopAllAndClose(QStringLiteral("ZenDrop disabled by user"));
+        if (m_wormhole && m_wormhole->isActive())
+            m_wormhole->cancelActiveSession();
         if (m_overlay)
             m_overlay->dismissActive(false);
         m_hasActiveSession = false;
@@ -443,6 +462,7 @@ QVariantMap AppController::pendingRequestMap() const {
     m[QStringLiteral("fileCount")] = m_pendingRequest.previewFileCount;
     m[QStringLiteral("totalSizeText")] = m_pendingRequest.previewFileCount > 0 ? formatBytes(m_pendingRequest.previewTotalBytes) : QString();
     m[QStringLiteral("fileNames")] = m_pendingRequest.previewFileNames;
+    m[QStringLiteral("isRemote")] = m_pendingRequestIsRemote;
     return m;
 }
 
@@ -508,6 +528,40 @@ QVariantList AppController::transfersList() const {
         m[QStringLiteral("destPath")] = destPath;
         m[QStringLiteral("destIsSingleFile")] = (t.files.size() == 1 && !t.files.first().finalPath.isEmpty());
         out.append(m);
+    }
+
+    // Also include an active Remote Magic Wormhole streaming transfer if in progress
+    if (m_wormhole && (m_wormhole->state() == WormholeEngine::State::Transferring ||
+                       m_wormhole->state() == WormholeEngine::State::ChannelConfirmed)) {
+        const RemoteOfferInfo ro = m_wormhole->currentOffer();
+        const qint64 done = m_wormhole->bytesTransferred();
+        const qint64 tot = m_wormhole->bytesTotal();
+        const double spd = m_wormhole->speedBytesPerSec();
+        const double pct = tot > 0 ? qBound(0.0, static_cast<double>(done) / static_cast<double>(tot), 1.0) : 0.0;
+        const int eta = (spd > 1024.0 && tot > done) ? static_cast<int>((tot - done) / spd) : -1;
+
+        QVariantMap rm;
+        rm[QStringLiteral("transferId")] = m_wormhole->sessionId();
+        rm[QStringLiteral("direction")] = m_wormhole->isSender() ? QStringLiteral("send") : QStringLiteral("receive");
+        rm[QStringLiteral("peerName")] = m_wormhole->peerDisplayName() + QStringLiteral(" · ") + m_wormhole->transportMode();
+        rm[QStringLiteral("status")] = QStringLiteral("active");
+        rm[QStringLiteral("errorMessage")] = QString();
+        rm[QStringLiteral("fileCount")] = qMax(1, ro.fileCount);
+        rm[QStringLiteral("fileSummary")] = ro.primaryName;
+        rm[QStringLiteral("currentFileName")] = ro.primaryName;
+        rm[QStringLiteral("currentFileIndexText")] = QStringLiteral("1 of %1").arg(qMax(1, ro.fileCount));
+        rm[QStringLiteral("currentFileProgress")] = pct;
+        rm[QStringLiteral("currentFileSizeText")] = QStringLiteral("%1 / %2").arg(formatBytes(done), formatBytes(tot));
+        rm[QStringLiteral("totalBytes")] = tot;
+        rm[QStringLiteral("transferredBytes")] = done;
+        rm[QStringLiteral("totalSizeText")] = formatBytes(tot);
+        rm[QStringLiteral("transferredSizeText")] = formatBytes(done);
+        rm[QStringLiteral("progress")] = pct;
+        rm[QStringLiteral("speedText")] = spd > 0 ? (formatBytes(static_cast<qint64>(spd)) + QStringLiteral("/s")) : QStringLiteral("—");
+        rm[QStringLiteral("etaText")] = eta >= 0 ? (eta == 0 ? QStringLiteral("< 1s") : QStringLiteral("~%1s").arg(eta)) : QStringLiteral("—");
+        rm[QStringLiteral("destPath")] = QString();
+        rm[QStringLiteral("destIsSingleFile")] = !ro.isDirectoryBundle;
+        out.append(rm);
     }
     return out;
 }
@@ -712,6 +766,16 @@ void AppController::connectPairQr(const QString& uri) {
 }
 
 void AppController::acceptIncomingRequest(const QString& sessionId, bool trustPeer) {
+    if (sessionId.startsWith(QLatin1String("rm-"))) {
+        if (m_hasPendingRequest && m_pendingRequest.sessionId == sessionId) {
+            m_hasPendingRequest = false;
+            m_pendingRequestIsRemote = false;
+            emit pendingRequestChanged();
+        }
+        if (m_wormhole)
+            m_wormhole->acceptIncomingOffer(m_config->settings().conflictPolicy);
+        return;
+    }
     if (m_overlay)
         m_overlay->dismissActive(true);
     const bool approvePreview = m_hasPendingRequest &&
@@ -723,6 +787,16 @@ void AppController::acceptIncomingRequest(const QString& sessionId, bool trustPe
 void AppController::declineIncomingRequest(const QString& sessionId) {
     if (m_overlay)
         m_overlay->dismissActive(true);
+    if (sessionId.startsWith(QLatin1String("rm-"))) {
+        if (m_hasPendingRequest && m_pendingRequest.sessionId == sessionId) {
+            m_hasPendingRequest = false;
+            m_pendingRequestIsRemote = false;
+            emit pendingRequestChanged();
+        }
+        if (m_wormhole)
+            m_wormhole->declineIncomingOffer();
+        return;
+    }
     m_engine->declineConnection(sessionId);
 }
 
@@ -834,6 +908,10 @@ void AppController::declineTransferOffer(const QString& transferId) {
 }
 
 void AppController::cancelTransfer(const QString& transferId) {
+    if (transferId.startsWith(QLatin1String("rm-"))) {
+        cancelRemoteSession();
+        return;
+    }
     m_engine->cancelTransfer(transferId);
 }
 
@@ -1009,6 +1087,272 @@ void AppController::setBanner(const QString& msg, bool isError) {
     emit bannerChanged();
 }
 
+void AppController::copyToClipboard(const QString& text) {
+    if (text.isEmpty()) return;
+    if (auto* cb = QGuiApplication::clipboard()) {
+        cb->setText(text);
+        setBanner(QStringLiteral("Copied invitation code to clipboard"), false);
+    }
+}
+
+WormholeEngine* AppController::ensureWormholeEngine() {
+    if (m_wormhole)
+        return m_wormhole.get();
+
+    m_wormhole = std::make_unique<WormholeEngine>(m_config, this);
+
+    connect(m_wormhole.get(), &WormholeEngine::stateChanged, this, [this]() {
+        if (m_wormhole && m_wormhole->state() == WormholeEngine::State::InvitationReady) {
+            if (!m_remoteCountdownTimer.isActive())
+                m_remoteCountdownTimer.start();
+        } else {
+            m_remoteCountdownTimer.stop();
+        }
+        emit remoteChanged();
+        emit transfersChanged();
+        syncTrayState();
+    });
+
+    connect(m_wormhole.get(), &WormholeEngine::progressUpdated, this, [this](qint64, qint64, double) {
+        emit remoteChanged();
+        emit transfersChanged();
+        syncTrayState();
+    });
+
+    // PROTOCOL EVENT 1A (SENDER): Peer entered valid code & passed mutual SPAKE2 PAKE authentication!
+    connect(m_wormhole.get(), &WormholeEngine::senderPeerAuthenticated, this,
+            [this](const QString& sid, const QString& peerName, const QString& verifierCode,
+                   int fileCount, qint64 totalBytes, const QStringList& previewNames) {
+        if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
+            m_uiLoader();
+
+        if (m_overlay) {
+            const bool ok = m_overlay->showSenderPendingApproval(
+                sid,
+                peerName,
+                QStringLiteral("Pending Approval"),
+                verifierCode,
+                fileCount,
+                formatBytes(totalBytes),
+                previewNames,
+                QStringLiteral("Remote recipient authenticated · Awaiting acceptance"));
+            if (ok) ++m_remoteOverlayCount;
+        }
+        setBanner(QStringLiteral("Authenticated with %1 · Waiting for recipient acceptance").arg(peerName), false);
+        emit remoteChanged();
+    });
+
+    // PROTOCOL EVENT 1B (RECEIVER): Valid code + SPAKE2 PAKE + incoming offer authenticated!
+    connect(m_wormhole.get(), &WormholeEngine::receiverOfferAuthenticated, this,
+            [this](const RemoteOfferInfo& offer) {
+        m_pendingRequest = PeerSessionInfo{};
+        m_pendingRequest.sessionId = offer.sessionId;
+        m_pendingRequest.peerDisplayName = offer.senderName;
+        m_pendingRequest.sasCode = offer.verifierCode;
+        m_pendingRequest.trusted = false;
+        m_pendingRequest.qrVerified = true;
+        m_pendingRequest.previewFileCount = offer.fileCount;
+        m_pendingRequest.previewTotalBytes = offer.uncompressedBytes;
+        m_pendingRequest.previewFileNames = offer.previewFileNames;
+        m_hasPendingRequest = true;
+        m_pendingRequestIsRemote = true;
+        emit pendingRequestChanged();
+
+        if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
+            m_uiLoader();
+
+        const QString szText = formatBytes(offer.uncompressedBytes);
+        const QString desc = QStringLiteral("Remote Magic Wormhole · PAKE verified");
+        bool shown = false;
+        if (m_overlay) {
+            shown = m_overlay->showIncomingRequest(
+                offer.sessionId,
+                offer.senderName,
+                QString(),
+                QStringLiteral("Remote · PAKE"),
+                offer.verifierCode,
+                true,
+                offer.fileCount,
+                szText,
+                offer.previewFileNames,
+                desc,
+                false);
+            if (shown) ++m_remoteOverlayCount;
+        }
+        if (!shown) {
+            sendDesktopNotification(
+                QStringLiteral("Remote transfer from ") + offer.senderName,
+                QStringLiteral("%1 file(s) (%2) · Code %3").arg(offer.fileCount).arg(szText, offer.verifierCode));
+            showMainWindow();
+        }
+        emit remoteChanged();
+    });
+
+    // PROTOCOL EVENT 2 (BOTH ENDPOINTS): Recipient accepted AND authenticated Transit channel ("go\n") is live!
+    connect(m_wormhole.get(), &WormholeEngine::connectionConfirmed, this,
+            [this](const QString& /*sid*/, const QString& peerName, const QString& transportMode) {
+        if (m_overlay && m_overlay->hasQmlEngine()) {
+            const bool ok = m_overlay->showConnectionConfirmed(
+                peerName,
+                QStringLiteral("Magic Wormhole · %1 · End-to-End Encrypted").arg(transportMode));
+            if (ok) ++m_remoteOverlayCount;
+        }
+        setBanner(QStringLiteral("Connected to %1 via %2 — streaming encrypted files").arg(peerName, transportMode), false);
+        emit remoteChanged();
+    });
+
+    connect(m_wormhole.get(), &WormholeEngine::transferSucceeded, this,
+            [this](const QString& sid, bool wasSender, const QString& peerName,
+                   const QString& summary, int fileCount, qint64 totalBytes,
+                   const QString& sha256Hex, const QString& savedPath, const QString& transportMode) {
+        const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+        HistoryEntry h;
+        h.transferId = sid;
+        h.direction = wasSender ? QStringLiteral("send") : QStringLiteral("receive");
+        h.peerId = QStringLiteral("wormhole");
+        h.peerName = QStringLiteral("%1 (%2)").arg(peerName, transportMode);
+        h.fileSummary = fileCount > 1 ? QStringLiteral("%1 (%2 files)").arg(summary).arg(fileCount) : summary;
+        h.fileCount = fileCount;
+        h.totalBytes = totalBytes;
+        h.transferredBytes = totalBytes;
+        h.status = QStringLiteral("completed");
+        h.sha256 = sha256Hex;
+        h.destPath = savedPath;
+        h.createdAt = nowSec;
+        h.finishedAt = nowSec;
+        m_config->recordHistory(h);
+
+        emit historyChanged();
+        emit transfersChanged();
+        const QString verb = wasSender ? QStringLiteral("Sent") : QStringLiteral("Received");
+        const QString msg = QStringLiteral("%1 %2 (%3) via %4 — SHA-256 verified")
+            .arg(verb, h.fileSummary, formatBytes(totalBytes), transportMode);
+        setBanner(msg, false);
+        sendDesktopNotification(QStringLiteral("ZenDrop remote transfer complete"), msg);
+    });
+
+    connect(m_wormhole.get(), &WormholeEngine::sessionEnded, this,
+            [this](WormholeEngine::State termState, const QString& reason) {
+        m_remoteCountdownTimer.stop();
+        if (m_hasPendingRequest && m_pendingRequestIsRemote) {
+            m_hasPendingRequest = false;
+            m_pendingRequestIsRemote = false;
+            emit pendingRequestChanged();
+        }
+        // IMPORTANT (Section 2 & 3): Never play confirmation animation on Decline, Expire, Cancel, or Failure;
+        // smoothly retract any settled pending/acceptance top-center panel upward!
+        if (termState != WormholeEngine::State::Completed) {
+            if (m_overlay && m_overlay->isActive())
+                m_overlay->dismissActive(true);
+            const bool isErr = (termState == WormholeEngine::State::Failed || termState == WormholeEngine::State::Expired);
+            setBanner(reason, isErr);
+        }
+        emit remoteChanged();
+        emit transfersChanged();
+        syncTrayState();
+    });
+
+    emit remoteChanged();
+    return m_wormhole.get();
+}
+
+QVariantMap AppController::remoteStateMap() const {
+    QVariantMap m;
+    if (!m_wormhole) {
+        m[QStringLiteral("loaded")] = false;
+        m[QStringLiteral("state")] = QStringLiteral("idle");
+        m[QStringLiteral("active")] = false;
+        m[QStringLiteral("isSender")] = false;
+        m[QStringLiteral("code")] = QString();
+        m[QStringLiteral("expirySec")] = 0;
+        m[QStringLiteral("verifierCode")] = QString();
+        m[QStringLiteral("transportMode")] = QString();
+        m[QStringLiteral("peerName")] = QString();
+        m[QStringLiteral("statusDetail")] = QStringLiteral("Remote backend unloaded (0 background sockets).");
+        m[QStringLiteral("lastError")] = QString();
+        m[QStringLiteral("progress")] = 0.0;
+        m[QStringLiteral("transferredText")] = QStringLiteral("0 B");
+        m[QStringLiteral("totalText")] = QStringLiteral("0 B");
+        m[QStringLiteral("speedText")] = QString();
+        m[QStringLiteral("overlayEvents")] = m_remoteOverlayCount;
+        return m;
+    }
+
+    const qint64 done = m_wormhole->bytesTransferred();
+    const qint64 tot = m_wormhole->bytesTotal();
+    const double spd = m_wormhole->speedBytesPerSec();
+    const double pct = tot > 0 ? qBound(0.0, static_cast<double>(done) / static_cast<double>(tot), 1.0)
+                               : (m_wormhole->state() == WormholeEngine::State::Completed ? 1.0 : 0.0);
+
+    m[QStringLiteral("loaded")] = true;
+    m[QStringLiteral("state")] = m_wormhole->stateString();
+    m[QStringLiteral("active")] = m_wormhole->isActive();
+    m[QStringLiteral("isSender")] = m_wormhole->isSender();
+    m[QStringLiteral("sessionId")] = m_wormhole->sessionId();
+    m[QStringLiteral("code")] = m_wormhole->invitationCode();
+    m[QStringLiteral("expirySec")] = m_wormhole->expiryRemainingSec();
+    m[QStringLiteral("verifierCode")] = m_wormhole->verifierCode();
+    m[QStringLiteral("transportMode")] = m_wormhole->transportMode();
+    m[QStringLiteral("peerName")] = m_wormhole->peerDisplayName();
+    m[QStringLiteral("statusDetail")] = m_wormhole->statusDetail();
+    m[QStringLiteral("lastError")] = m_wormhole->lastError();
+    m[QStringLiteral("progress")] = pct;
+    m[QStringLiteral("transferredText")] = formatBytes(done);
+    m[QStringLiteral("totalText")] = formatBytes(tot);
+    m[QStringLiteral("speedText")] = spd > 0 ? (formatBytes(static_cast<qint64>(spd)) + QStringLiteral("/s")) : QString();
+    m[QStringLiteral("overlayEvents")] = m_remoteOverlayCount;
+
+    const RemoteOfferInfo ro = m_wormhole->currentOffer();
+    m[QStringLiteral("offerName")] = ro.primaryName;
+    m[QStringLiteral("offerCount")] = ro.fileCount;
+    m[QStringLiteral("offerSizeText")] = formatBytes(ro.uncompressedBytes);
+    m[QStringLiteral("offerFiles")] = ro.previewFileNames;
+    return m;
+}
+
+void AppController::createRemoteInvitation() {
+    if (!m_config->settings().zendropEnabled) {
+        setBanner(QStringLiteral("Turn on ZenDrop first to create a remote invitation."), true);
+        return;
+    }
+    if (m_selectedPaths.isEmpty()) {
+        setBanner(QStringLiteral("Choose at least one file or folder before generating an invitation code."), true);
+        return;
+    }
+    QString err;
+    WormholeEngine* wh = ensureWormholeEngine();
+    if (!wh->startSendInvitation(m_selectedPaths, &err)) {
+        setBanner(err.isEmpty() ? QStringLiteral("Unable to create remote invitation") : err, true);
+    }
+}
+
+void AppController::joinRemoteCode(const QString& code) {
+    if (!m_config->settings().zendropEnabled) {
+        setBanner(QStringLiteral("Turn on ZenDrop first to connect with a remote code."), true);
+        return;
+    }
+    QString err;
+    WormholeEngine* wh = ensureWormholeEngine();
+    if (!wh->startReceiveWithCode(code, &err)) {
+        setBanner(err.isEmpty() ? QStringLiteral("Unable to join remote code") : err, true);
+    }
+}
+
+void AppController::cancelRemoteSession() {
+    if (!m_wormhole) return;
+    if (m_overlay && m_overlay->isActive())
+        m_overlay->dismissActive(true);
+    m_wormhole->cancelActiveSession();
+}
+
+void AppController::resetRemoteState() {
+    if (!m_wormhole) return;
+    m_wormhole->releaseAllResources();
+    m_wormhole.reset();
+    m_remoteCountdownTimer.stop();
+    emit remoteChanged();
+}
+
 QJsonObject AppController::liveStatusJson() const {
     const AppSettings s = m_config->settings();
     QJsonObject o;
@@ -1025,6 +1369,10 @@ QJsonObject AppController::liveStatusJson() const {
     o[QStringLiteral("peersDiscovered")] = s.zendropEnabled ? m_discovery->peers().size() : 0;
     o[QStringLiteral("activeSessions")] = m_engine->activeSessions().size();
     o[QStringLiteral("activeTransfers")] = m_engine->activeTransfers().size();
+    o[QStringLiteral("remoteBackendLoaded")] = (m_wormhole != nullptr);
+    o[QStringLiteral("remoteState")] = m_wormhole ? m_wormhole->stateString() : QStringLiteral("unloaded");
+    o[QStringLiteral("remoteCode")] = m_wormhole ? m_wormhole->invitationCode() : QString();
+    o[QStringLiteral("remoteOverlayEvents")] = m_remoteOverlayCount;
     o[QStringLiteral("overlayMode")] = m_env.overlayMode;
     o[QStringLiteral("uiLoaded")] = (m_overlay && m_overlay->hasQmlEngine());
     return o;

@@ -6,6 +6,7 @@
 #include "../core/Identity.h"
 #include "../core/SingleInstance.h"
 #include "../core/TransferEngine.h"
+#include "../core/WormholeEngine.h"
 #include "../overlay/CaelestiaThemeAdapter.h"
 #include "../overlay/OverlayController.h"
 
@@ -13,10 +14,12 @@
 #include <QObject>
 #include <QPointer>
 #include <QSystemTrayIcon>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QWindow>
 #include <functional>
+#include <memory>
 
 namespace zendrop {
 
@@ -45,6 +48,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString bannerMessage READ bannerMessage NOTIFY bannerChanged)
     Q_PROPERTY(bool bannerIsError READ bannerIsError NOTIFY bannerChanged)
     Q_PROPERTY(bool thunarInstalled READ thunarInstalled NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantMap remoteState READ remoteStateMap NOTIFY remoteChanged)
+    Q_PROPERTY(bool remoteBackendLoaded READ remoteBackendLoaded NOTIFY remoteChanged)
     Q_PROPERTY(QObject* caelestiaTheme READ caelestiaTheme CONSTANT)
 
 public:
@@ -80,6 +85,8 @@ public:
     QString bannerMessage() const { return m_bannerMessage; }
     bool bannerIsError() const { return m_bannerIsError; }
     bool thunarInstalled() const;
+    QVariantMap remoteStateMap() const;
+    bool remoteBackendLoaded() const { return m_wormhole != nullptr; }
     QObject* caelestiaTheme() const { return m_caelestia; }
 
     void setUiLoaderCallback(std::function<QWindow*()> loader);
@@ -128,6 +135,13 @@ public:
     Q_INVOKABLE bool uninstallThunarIntegration();
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
     Q_INVOKABLE void showMainWindow();
+    Q_INVOKABLE void copyToClipboard(const QString& text);
+
+    // Lazy-loaded Magic Wormhole Remote Sharing workflows
+    Q_INVOKABLE void createRemoteInvitation();
+    Q_INVOKABLE void joinRemoteCode(const QString& code);
+    Q_INVOKABLE void cancelRemoteSession();
+    Q_INVOKABLE void resetRemoteState();
 
     void sendDesktopNotification(const QString& title, const QString& body);
 
@@ -143,10 +157,12 @@ signals:
     void trustedChanged();
     void selectionChanged();
     void bannerChanged();
+    void remoteChanged();
     void requestShowWindow();
     void navigateToTab(int tabIndex);
 
 private:
+    WormholeEngine* ensureWormholeEngine();
     void syncTrustToDiscovery();
     void syncTrayState();
     void setBanner(const QString& msg, bool isError = false);
@@ -171,6 +187,12 @@ private:
 
     PeerSessionInfo m_pendingRequest;
     bool m_hasPendingRequest = false;
+    bool m_pendingRequestIsRemote = false;
+
+    std::unique_ptr<WormholeEngine> m_wormhole;
+    QTimer m_remoteCountdownTimer;
+    OverlayMetrics m_lastRemoteOverlayMetrics;
+    int m_remoteOverlayCount = 0;
 
     TransferState m_pendingOffer;
     bool m_hasPendingOffer = false;

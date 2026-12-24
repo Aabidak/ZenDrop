@@ -159,6 +159,8 @@ void SingleInstance::onNewConnection() {
                     emit activateRequested();
                 } else if (action == QLatin1String("status") && m_statusProvider) {
                     reply = m_statusProvider();
+                } else if (m_customHandler) {
+                    reply = m_customHandler(o);
                 }
             }
             client->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + "\n");

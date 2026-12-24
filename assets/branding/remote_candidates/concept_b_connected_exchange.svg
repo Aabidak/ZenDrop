@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgB" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#131C27"/>
+      <stop offset="100%" stop-color="#0B1118"/>
+    </linearGradient>
+    <linearGradient id="bridgeB" x1="148" y1="364" x2="364" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Matte Charcoal Squircle Container -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgB)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="106.5" fill="none" stroke="#223246" stroke-width="3"/>
+
+  <!--
+    Concept B: Two Connected Endpoints Representing Exchange.
+    Two precision circular endpoint nodes at (166, 346) [local] and (346, 166) [remote],
+    joined by a smooth catenary surface-tension liquid bridge (metaball meniscus) with
+    contrasting negative-space aperture cores inside each endpoint.
+  -->
+  <g transform="translate(256,256) rotate(-45)">
+    <!-- Unified metaball catenary silhouette along horizontal axis (-127, 0) to (+127, 0) -->
+    <path fill="url(#bridgeB)" d="
+      M -128 -74
+      A 74 74 0 1 0 -128 74
+      C -78 74 -48 28 0 28
+      C 48 28 78 74 128 74
+      A 74 74 0 1 0 128 -74
+      C 78 -74 48 -28 0 -28
+      C -48 -28 -78 -74 -128 -74
+      Z"/>
+    <!-- Precision dark negative-space endpoint cores -->
+    <circle cx="-128" cy="0" r="30" fill="#0E1620"/>
+    <circle cx="128" cy="0" r="30" fill="#0E1620"/>
+  </g>
+</svg>

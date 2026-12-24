@@ -7,8 +7,10 @@ Window {
     visible: false
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-    width: interactiveCard ? 404 : 356
-    height: cardBox.implicitHeight + 12
+
+    readonly property int settledTopMargin: 14
+    width: (interactiveCard || senderPendingCard) ? 444 : 436
+    height: settledTopMargin + cardBox.implicitHeight + 18
 
     property int waveMode: 0
     property string sessionId: ""
@@ -22,23 +24,28 @@ Window {
     property string totalSizeText: ""
     property var filePreviewNames: []
     property bool interactiveCard: false
+    property bool senderPendingCard: false
+    property bool allowTrustPin: true
     property bool reducedMotion: false
     property real totalDurationSec: 2.05
-    property real revealDelayMs: 1640
+    property real revealDelayMs: 1580
     property real freezeAtSec: -1.0
     property color accentPrimary: "#38bdf8"
     property color accentSecondary: "#7dd3fc"
-    property color cardSurface: "#101923"
+    property color cardSurface: "#101823"
     property color cardText: "#eef5fa"
 
     readonly property bool isDarkCard: (cardSurface.r * 0.299 + cardSurface.g * 0.587 + cardSurface.b * 0.114) < 0.5
 
+    // 0.0 = completely hidden above top screen edge (y = -panelHeight - 20)
+    // 1.0 = gently settled at top-center (y = settledTopMargin)
     property real revealProgress: 0.0
     property bool trustChecked: false
     property bool dismissing: false
 
     signal accepted(string sessionId, bool trustPeer)
     signal declined(string sessionId)
+    signal cancelled(string sessionId)
     signal finished()
 
     function smoother(e0, e1, x) {
@@ -46,12 +53,25 @@ Window {
         return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
     }
 
+    function revealNow() {
+        if (dismissing) return
+        revealTimer.stop()
+        if (reducedMotion) {
+            revealProgress = 1.0
+            if (!interactiveCard)
+                passiveHoldTimer.restart()
+        } else if (!revealAnim.running && revealProgress < 0.99) {
+            revealAnim.start()
+        }
+    }
+
     function dismiss() {
         if (dismissing) return
         dismissing = true
         revealTimer.stop()
+        revealAnim.stop()
         passiveHoldTimer.stop()
-        dismissAnim.start()
+        retractAnim.start()
     }
 
     onVisibleChanged: {
@@ -60,10 +80,10 @@ Window {
             trustChecked = false
             if (freezeAtSec >= 0.0) {
                 const dur = Math.max(0.6, totalDurationSec)
-                revealProgress = smoother(dur * 0.80, dur * 0.985, freezeAtSec)
+                revealProgress = smoother(dur * 0.76, dur * 0.99, freezeAtSec)
                 return
             }
-            if (reducedMotion || revealDelayMs <= 1) {
+            if (reducedMotion) {
                 revealProgress = 1.0
                 if (!interactiveCard)
                     passiveHoldTimer.restart()
@@ -84,14 +104,16 @@ Window {
         }
     }
 
+    // Smooth top-center descent from completely above y = 0 with restrained spring settle (~1.4 px soft cushion)
     NumberAnimation {
         id: revealAnim
         target: cardWin
         property: "revealProgress"
-        from: 0.0
+        from: cardWin.revealProgress
         to: 1.0
-        duration: 340
-        easing.type: Easing.OutCubic
+        duration: 480
+        easing.type: Easing.OutBack
+        easing.overshoot: 0.34
         onFinished: {
             if (!cardWin.interactiveCard && !cardWin.dismissing)
                 passiveHoldTimer.restart()
@@ -100,41 +122,46 @@ Window {
 
     Timer {
         id: passiveHoldTimer
-        interval: cardWin.waveMode === 1 ? 1150 : 1000
+        interval: cardWin.waveMode === 1 ? 1200 : 1050
         repeat: false
         onTriggered: cardWin.dismiss()
     }
 
     Timer {
         id: ttlTimer
-        interval: 45000
-        running: cardWin.visible && cardWin.interactiveCard && !cardWin.dismissing && cardWin.freezeAtSec < 0.0
+        interval: 60000
+        running: cardWin.visible && cardWin.interactiveCard && !cardWin.senderPendingCard && !cardWin.dismissing && cardWin.freezeAtSec < 0.0
         onTriggered: cardWin.dismiss()
     }
 
+    // Smooth continuous upward retraction back into the hidden top-center position above y = 0
     NumberAnimation {
-        id: dismissAnim
+        id: retractAnim
         target: cardWin
         property: "revealProgress"
         to: 0.0
-        duration: cardWin.reducedMotion ? 1 : 220
-        easing.type: Easing.InOutCubic
+        duration: cardWin.reducedMotion ? 1 : 340
+        easing.type: Easing.InCubic
         onFinished: cardWin.finished()
     }
 
     Item {
         anchors.fill: parent
+        clip: true
         focus: cardWin.interactiveCard
 
         Keys.onEscapePressed: {
             if (cardWin.interactiveCard && !cardWin.dismissing) {
-                cardWin.declined(cardWin.sessionId)
+                if (cardWin.senderPendingCard)
+                    cardWin.cancelled(cardWin.sessionId)
+                else
+                    cardWin.declined(cardWin.sessionId)
                 cardWin.dismiss()
             }
         }
 
         Keys.onReturnPressed: {
-            if (cardWin.interactiveCard && !cardWin.dismissing) {
+            if (cardWin.interactiveCard && !cardWin.senderPendingCard && !cardWin.dismissing) {
                 cardWin.accepted(cardWin.sessionId, cardWin.trustChecked || cardWin.peerVerified)
                 cardWin.dismiss()
             }
@@ -142,48 +169,52 @@ Window {
 
         Rectangle {
             id: cardBox
-            visible: cardWin.revealProgress > 0.005
-            width: parent.width - 8
-            implicitHeight: cardCol.implicitHeight + 36
+            readonly property real hiddenTopY: -(implicitHeight + 20)
+            visible: cardWin.revealProgress > 0.002
+            width: parent.width - 12
+            implicitHeight: cardCol.implicitHeight + 34
             height: implicitHeight
-            x: 4 + (1.0 - cardWin.revealProgress) * 18
-            y: 4
-            opacity: cardWin.revealProgress
-            scale: 0.975 + 0.025 * cardWin.revealProgress
-            transformOrigin: Item.TopRight
+            x: 6
+            y: hiddenTopY + (cardWin.settledTopMargin - hiddenTopY) * cardWin.revealProgress
+            opacity: Math.min(1.0, cardWin.revealProgress * 4.5)
             radius: 16
             color: cardWin.cardSurface
             border.width: 1
-            border.color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, cardWin.isDarkCard ? 0.44 : 0.32)
+            border.color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, cardWin.isDarkCard ? 0.36 : 0.28)
 
-            // Subtle 1px top liquid-glass rim highlight
+            // Subtle top-center dock indicator bar
             Rectangle {
                 anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                anchors.topMargin: 1
-                height: 1
-                color: Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.50)
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.topMargin: 6
+                width: 34
+                height: 3
+                radius: 1.5
+                color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.16)
             }
 
             ColumnLayout {
                 id: cardCol
                 anchors.fill: parent
-                anchors.margins: 18
+                anchors.leftMargin: 18
+                anchors.rightMargin: 18
+                anchors.topMargin: 18
+                anchors.bottomMargin: 16
                 spacing: 11
 
-                // Header: ZenDrop Icon + Sender Identity + Authentication Status
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
 
                     Image {
-                        width: 40
-                        height: 40
+                        Layout.preferredWidth: 38
+                        Layout.preferredHeight: 38
+                        width: 38
+                        height: 38
                         source: cardWin.isDarkCard ? "qrc:/icons/zendrop-dark.svg" : "qrc:/icons/zendrop-light.svg"
-                        sourceSize: Qt.size(80, 80)
+                        sourceSize: Qt.size(76, 76)
+                        cache: false
+                        asynchronous: false
                         smooth: true
                     }
 
@@ -193,7 +224,7 @@ Window {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 8
 
                             Text {
                                 text: cardWin.headline
@@ -208,12 +239,12 @@ Window {
                                 visible: cardWin.interactiveCard || cardWin.authStatusText.length > 0
                                 radius: 6
                                 color: cardWin.peerVerified
-                                       ? Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.16)
-                                       : Qt.rgba(0.96, 0.62, 0.04, 0.16)
+                                       ? Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.14)
+                                       : Qt.rgba(0.96, 0.62, 0.04, 0.15)
                                 border.width: 1
                                 border.color: cardWin.peerVerified
-                                              ? Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.36)
-                                              : Qt.rgba(0.96, 0.62, 0.04, 0.38)
+                                              ? Qt.rgba(cardWin.accentPrimary.r, cardWin.accentPrimary.g, cardWin.accentPrimary.b, 0.34)
+                                              : Qt.rgba(0.96, 0.62, 0.04, 0.36)
                                 implicitWidth: statusLbl.implicitWidth + 12
                                 implicitHeight: 20
 
@@ -222,20 +253,24 @@ Window {
                                     anchors.centerIn: parent
                                     text: cardWin.authStatusText.length > 0
                                           ? cardWin.authStatusText
-                                          : (cardWin.peerVerified ? "Trusted" : "Unverified")
+                                          : (cardWin.peerVerified ? "Trusted" : "Verify code")
                                     font.pixelSize: 10
-                                    font.weight: Font.DemiBold
+                                    font.weight: Font.Medium
                                     color: cardWin.peerVerified ? cardWin.accentPrimary : "#f59e0b"
                                 }
                             }
                         }
 
                         Text {
-                            text: cardWin.fileCount > 0
-                                  ? (cardWin.fileCount + (cardWin.fileCount === 1 ? " file" : " files") + " · " + cardWin.totalSizeText +
-                                     (cardWin.shortFingerprint.length > 0 ? (" · " + cardWin.shortFingerprint.slice(0, 9)) : ""))
-                                  : cardWin.detailText
-                            color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.74)
+                            text: cardWin.senderPendingCard
+                                  ? (cardWin.detailText + (cardWin.fileCount > 0
+                                     ? (" · " + cardWin.fileCount + (cardWin.fileCount === 1 ? " file" : " files") + " (" + cardWin.totalSizeText + ")")
+                                     : ""))
+                                  : (cardWin.fileCount > 0
+                                     ? (cardWin.fileCount + (cardWin.fileCount === 1 ? " file" : " files") + " · " + cardWin.totalSizeText +
+                                        (cardWin.detailText.length > 0 ? (" · " + cardWin.detailText) : ""))
+                                     : cardWin.detailText)
+                            color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.72)
                             font.pixelSize: 12
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -243,11 +278,11 @@ Window {
                     }
                 }
 
-                // Accessible File-List Preview (when sender staged files; metadata only, zero file bytes sent)
+                // Incoming / Staged File Preview
                 Rectangle {
                     visible: cardWin.interactiveCard && cardWin.filePreviewNames && cardWin.filePreviewNames.length > 0
                     Layout.fillWidth: true
-                    implicitHeight: Math.min(92, previewListCol.implicitHeight + 14)
+                    implicitHeight: Math.min(88, previewListCol.implicitHeight + 14)
                     radius: 9
                     color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.045)
                     border.width: 1
@@ -274,22 +309,22 @@ Window {
 
                         Text {
                             visible: cardWin.fileCount > 4
-                            text: "+" + (cardWin.fileCount - 4) + " more file(s)"
+                            text: "+" + (cardWin.fileCount - 4) + " additional files"
                             font.pixelSize: 10
                             color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.60)
                         }
                     }
                 }
 
-                // TLS 1.3 RFC 8446 Exporter Security Confirmation Code
+                // Cryptographic Verification Code (TLS 1.3 SAS or SPAKE2 PAKE Verifier)
                 Rectangle {
                     visible: cardWin.interactiveCard && cardWin.sasCode.length > 0
                     Layout.fillWidth: true
-                    implicitHeight: 36
-                    radius: 9
-                    color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.05)
+                    implicitHeight: 34
+                    radius: 8
+                    color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.045)
                     border.width: 1
-                    border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.11)
+                    border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.10)
 
                     RowLayout {
                         anchors.fill: parent
@@ -297,32 +332,32 @@ Window {
                         anchors.rightMargin: 12
 
                         Text {
-                            text: "Confirmation code"
+                            text: "Verification code"
                             font.pixelSize: 11
-                            color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.68)
+                            color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.66)
                         }
                         Item { Layout.fillWidth: true }
                         Text {
                             text: cardWin.sasCode
                             font.family: "monospace"
-                            font.pixelSize: 13
+                            font.pixelSize: 12
                             font.weight: Font.Bold
-                            font.letterSpacing: 1.4
+                            font.letterSpacing: 1.2
                             color: cardWin.accentPrimary
                         }
                     }
                 }
 
                 CheckBox {
-                    visible: cardWin.interactiveCard && !cardWin.peerVerified
+                    visible: cardWin.interactiveCard && !cardWin.senderPendingCard && cardWin.allowTrustPin && !cardWin.peerVerified
                     checked: cardWin.trustChecked
                     onToggled: cardWin.trustChecked = checked
                     text: "Remember this device"
                     padding: 0
                     contentItem: Text {
                         text: parent.text
-                        leftPadding: parent.indicator.width + 8
-                        font.pixelSize: 11
+                        leftPadding: parent.indicator.width + 9
+                        font.pixelSize: 12
                         color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.78)
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -345,30 +380,31 @@ Window {
                     }
                 }
 
+                // Receiver Accept / Decline controls
                 RowLayout {
-                    visible: cardWin.interactiveCard
+                    visible: cardWin.interactiveCard && !cardWin.senderPendingCard
                     Layout.fillWidth: true
                     spacing: 10
 
                     Button {
                         Layout.fillWidth: true
-                        implicitHeight: 36
+                        implicitHeight: 35
                         text: "Decline"
                         onClicked: {
                             cardWin.declined(cardWin.sessionId)
                             cardWin.dismiss()
                         }
                         background: Rectangle {
-                            radius: 9
+                            radius: 8
                             color: parent.hovered
-                                   ? Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.13)
-                                   : Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.07)
+                                   ? Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.12)
+                                   : Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.06)
                             border.width: 1
-                            border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.16)
+                            border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.15)
                         }
                         contentItem: Text {
                             text: parent.text
-                            font.pixelSize: 13
+                            font.pixelSize: 12
                             font.weight: Font.Medium
                             color: cardWin.cardText
                             horizontalAlignment: Text.AlignHCenter
@@ -378,21 +414,54 @@ Window {
 
                     Button {
                         Layout.fillWidth: true
-                        implicitHeight: 36
+                        implicitHeight: 35
                         text: "Accept"
                         onClicked: {
                             cardWin.accepted(cardWin.sessionId, cardWin.trustChecked || cardWin.peerVerified)
                             cardWin.dismiss()
                         }
                         background: Rectangle {
-                            radius: 9
+                            radius: 8
                             color: parent.hovered ? Qt.lighter(cardWin.accentPrimary, 1.07) : cardWin.accentPrimary
                         }
                         contentItem: Text {
                             text: parent.text
-                            font.pixelSize: 13
+                            font.pixelSize: 12
                             font.weight: Font.DemiBold
                             color: ((cardWin.accentPrimary.r * 0.299 + cardWin.accentPrimary.g * 0.587 + cardWin.accentPrimary.b * 0.114) > 0.56) ? "#08121a" : "#ffffff"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+
+                // Sender Pending Approval control
+                RowLayout {
+                    visible: cardWin.interactiveCard && cardWin.senderPendingCard
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Button {
+                        Layout.fillWidth: true
+                        implicitHeight: 34
+                        text: "Cancel request"
+                        onClicked: {
+                            cardWin.cancelled(cardWin.sessionId)
+                            cardWin.dismiss()
+                        }
+                        background: Rectangle {
+                            radius: 8
+                            color: parent.hovered
+                                   ? Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.12)
+                                   : Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.06)
+                            border.width: 1
+                            border.color: Qt.rgba(cardWin.cardText.r, cardWin.cardText.g, cardWin.cardText.b, 0.15)
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            color: cardWin.cardText
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }

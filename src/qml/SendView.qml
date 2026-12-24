@@ -7,6 +7,7 @@ Item {
     id: root
     required property var theme
     signal chooseDeviceRequested()
+    signal shareRemotelyRequested()
 
     readonly property bool hasSession: Boolean(App.activeSession.sessionId)
     readonly property bool sessionConnected: App.activeSession.state === "connected"
@@ -260,10 +261,32 @@ Item {
                 Layout.fillWidth: true
                 text: root.sessionConnected
                       ? ("Ready to send to " + App.activeSession.peerName + " · Receiver must confirm transfer")
-                      : "Connect to a nearby device first to send staged items."
+                      : "Connect to a nearby device or share remotely with a one-time code."
                 font.pixelSize: 12
                 color: theme.textSecondary
                 elide: Text.ElideRight
+            }
+
+            Button {
+                enabled: App.selectedFiles.length > 0
+                implicitHeight: 40
+                implicitWidth: 148
+                text: "Share remotely"
+                onClicked: root.shareRemotelyRequested()
+                background: Rectangle {
+                    radius: theme.radiusMd
+                    color: parent.enabled ? (parent.hovered ? theme.accentSoft : theme.surface) : theme.surfaceElevated
+                    border.width: 1
+                    border.color: parent.enabled ? theme.accentBorder : theme.border
+                }
+                contentItem: Text {
+                    text: parent.text
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    color: parent.enabled ? theme.accent : theme.textMuted
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
 
             Button {

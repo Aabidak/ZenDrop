@@ -19,6 +19,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS
     Svg
 )
 find_package(OpenSSL 3.0 REQUIRED)
+find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xfixes)
@@ -80,6 +81,8 @@ add_library(zendrop_core STATIC
     src/core/SafeFs.cpp
     src/core/Discovery.cpp
     src/core/TransferEngine.cpp
+    src/core/WormholeEngine.cpp
+    src/core/LocalWormholeServer.cpp
     src/core/Environment.cpp
     src/core/SingleInstance.cpp
     src/ui/QrSvg.cpp
@@ -94,8 +97,10 @@ target_link_libraries(zendrop_core PUBLIC
     Qt6::DBus
     OpenSSL::SSL
     OpenSSL::Crypto
+    ZLIB::ZLIB
     PkgConfig::SQLITE3
     PkgConfig::X11
+    ${CMAKE_DL_LIBS}
 )
 target_compile_options(zendrop_core PRIVATE -Wall -Wextra -Wpedantic)
 
