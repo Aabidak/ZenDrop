@@ -309,7 +309,7 @@ int main(int argc, char* argv[]) {
             const int freezeMs = cmd.value(QStringLiteral("freezeAtMs")).toInt(-1);
             controller.previewFluidWave(mode, freezeMs);
             if (freezeMs < 0 && (mode == 0 || mode == 3 || mode == 7)) {
-                QTimer::singleShot(2850, &overlayHost, [&overlayHost]() {
+                QTimer::singleShot(6300, &overlayHost, [&overlayHost]() {
                     overlayHost.dismissActive(true);
                 });
             }

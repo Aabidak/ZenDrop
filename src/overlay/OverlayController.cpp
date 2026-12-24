@@ -420,9 +420,10 @@ bool OverlayController::enqueueOrLaunchWave(const QueuedWaveSpec& spec) {
     }
 
     m_queuedSpec = spec;
-    // Do not abort an in-flight confirmation water ripple (mode 1) when a fast transfer finishes in < 2 seconds;
-    // let the confirmation animation finish cleanly and automatically transition to the queued completion notification.
-    if (m_activeMode == 1 && m_wavePhaseActive && spec.stateKind == QLatin1String("completed")) {
+    // Do not cut short an active "Connected to ..." accept confirmation card (mode 1) when a fast
+    // transfer completes in < 4 seconds; let the 4-second confirmation hold finish cleanly and then
+    // automatically transition to the queued completion notification via onCardFinished().
+    if (m_activeMode == 1 && spec.stateKind == QLatin1String("completed")) {
         return true;
     }
 

@@ -315,7 +315,7 @@ int apiRunOverlayWorker(int /*argc*/,
                 const int freezeMs = o.value(QStringLiteral("freezeAtMs")).toInt(-1);
                 ok = overlay.showPreviewWave(mode, freezeMs);
                 if (ok && freezeMs < 0 && (mode == 0 || mode == 3 || mode == 7)) {
-                    QTimer::singleShot(2850, &overlay, [&overlay]() {
+                    QTimer::singleShot(6300, &overlay, [&overlay]() {
                         overlay.dismissActive(true);
                     });
                 }

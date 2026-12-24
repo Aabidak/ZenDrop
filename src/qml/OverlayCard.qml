@@ -276,7 +276,8 @@ Window {
 
     Timer {
         id: passiveHoldTimer
-        interval: cardWin.cardOnly ? 1850 : (cardWin.waveMode === 1 ? 1300 : 1200)
+        // Keep top accept/connected, decline, completion, and status notifications visible for >= 4 seconds
+        interval: 4200
         repeat: false
         onTriggered: cardWin.dismiss()
     }
