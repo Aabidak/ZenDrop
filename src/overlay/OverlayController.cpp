@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <malloc.h>
 #include <unistd.h>
 
 namespace zendrop {
@@ -145,7 +146,8 @@ bool OverlayController::showIncomingRequest(const QString& sessionId,
                                             const QString& totalSizeText,
                                             const QStringList& filePreviewNames,
                                             const QString& description,
-                                            bool allowTrustPin) {
+                                            bool allowTrustPin,
+                                            bool isRemote) {
     QString suppress;
     if (!checkGateAllowsOverlay(true, &suppress)) {
         m_lastMetrics = OverlayMetrics{};
@@ -161,6 +163,7 @@ bool OverlayController::showIncomingRequest(const QString& sessionId,
     QueuedWaveSpec spec;
     spec.valid = true;
     spec.mode = 0;
+    spec.stateKind = isRemote ? QStringLiteral("incoming_remote") : QStringLiteral("incoming_nearby");
     spec.sessionId = sessionId;
     spec.title = senderName;
     spec.subtitle = description;
@@ -174,6 +177,7 @@ bool OverlayController::showIncomingRequest(const QString& sessionId,
     spec.interactive = true;
     spec.senderPending = false;
     spec.allowTrustPin = allowTrustPin;
+    spec.cardOnly = false;
     return enqueueOrLaunchWave(spec);
 }
 
@@ -184,7 +188,8 @@ bool OverlayController::showSenderPendingApproval(const QString& sessionId,
                                                   int fileCount,
                                                   const QString& totalSizeText,
                                                   const QStringList& filePreviewNames,
-                                                  const QString& description) {
+                                                  const QString& description,
+                                                  bool withWave) {
     QString suppress;
     if (!checkGateAllowsOverlay(false, &suppress)) {
         m_lastMetrics = OverlayMetrics{};
@@ -196,10 +201,11 @@ bool OverlayController::showSenderPendingApproval(const QString& sessionId,
     QueuedWaveSpec spec;
     spec.valid = true;
     spec.mode = 3;
+    spec.stateKind = QStringLiteral("sender_waiting");
     spec.sessionId = sessionId;
-    spec.title = peerName.isEmpty() ? QStringLiteral("Remote Peer") : peerName;
+    spec.title = peerName.isEmpty() ? QStringLiteral("Remote Device") : peerName;
     spec.subtitle = description;
-    spec.authStatusText = authStatusText.isEmpty() ? QStringLiteral("Awaiting Approval") : authStatusText;
+    spec.authStatusText = authStatusText.isEmpty() ? QStringLiteral("Waiting for approval") : authStatusText;
     spec.sasCode = verifierCode;
     spec.verified = true;
     spec.fileCount = fileCount;
@@ -208,6 +214,7 @@ bool OverlayController::showSenderPendingApproval(const QString& sessionId,
     spec.interactive = true;
     spec.senderPending = true;
     spec.allowTrustPin = false;
+    spec.cardOnly = !withWave;
     return enqueueOrLaunchWave(spec);
 }
 
@@ -223,18 +230,20 @@ bool OverlayController::showConnectionConfirmed(const QString& peerName, const Q
     QueuedWaveSpec spec;
     spec.valid = true;
     spec.mode = 1;
+    spec.stateKind = QStringLiteral("confirmed");
     spec.title = QStringLiteral("Connected to ") + peerName;
     spec.subtitle = channelSubtitle.isEmpty()
-        ? QStringLiteral("Mutually authenticated TLS 1.3 session established")
+        ? QStringLiteral("Encrypted nearby connection established")
         : channelSubtitle;
     spec.authStatusText = QStringLiteral("Confirmed");
     spec.verified = true;
     spec.interactive = false;
     spec.senderPending = false;
+    spec.cardOnly = false;
     return enqueueOrLaunchWave(spec);
 }
 
-bool OverlayController::showTransferComplete(const QString& summary) {
+bool OverlayController::showTransferComplete(const QString& summary, bool withWave) {
     QString suppress;
     if (!checkGateAllowsOverlay(false, &suppress)) {
         m_lastMetrics = OverlayMetrics{};
@@ -246,11 +255,44 @@ bool OverlayController::showTransferComplete(const QString& summary) {
     QueuedWaveSpec spec;
     spec.valid = true;
     spec.mode = 2;
-    spec.title = QStringLiteral("Transfer Verified");
+    spec.stateKind = QStringLiteral("completed");
+    spec.title = QStringLiteral("Transfer complete");
     spec.subtitle = summary;
     spec.authStatusText = QStringLiteral("SHA-256");
     spec.verified = true;
     spec.interactive = false;
+    spec.cardOnly = !withWave;
+    return enqueueOrLaunchWave(spec);
+}
+
+bool OverlayController::showStatusToast(const QString& stateKind, const QString& title, const QString& subtitle) {
+    QString suppress;
+    if (!checkGateAllowsOverlay(false, &suppress)) {
+        m_lastMetrics = OverlayMetrics{};
+        m_lastMetrics.suppressed = true;
+        m_lastMetrics.suppressReason = suppress;
+        m_lastMetrics.blurMode = QStringLiteral("none");
+        return false;
+    }
+    QueuedWaveSpec spec;
+    spec.valid = true;
+    if (stateKind == QLatin1String("completed"))
+        spec.mode = 2;
+    else if (stateKind == QLatin1String("declined"))
+        spec.mode = 4;
+    else if (stateKind == QLatin1String("failed"))
+        spec.mode = 5;
+    else if (stateKind == QLatin1String("cancelled"))
+        spec.mode = 6;
+    else
+        spec.mode = 2;
+    spec.stateKind = stateKind;
+    spec.title = title;
+    spec.subtitle = subtitle;
+    spec.verified = (stateKind == QLatin1String("completed"));
+    spec.interactive = false;
+    spec.senderPending = false;
+    spec.cardOnly = true; // Never trigger confirmation water-ripple animations on status toasts!
     return enqueueOrLaunchWave(spec);
 }
 
@@ -266,12 +308,14 @@ bool OverlayController::showPreviewWave(int mode, int freezeAtMs) {
     }
     QueuedWaveSpec spec;
     spec.valid = true;
-    spec.mode = qBound(0, mode, 3);
+    const int clamped = qBound(0, mode, 7);
     spec.freezeAtMs = freezeAtMs;
-    if (spec.mode == 0) {
-        spec.sessionId = QStringLiteral("preview");
+    if (clamped == 0) {
+        spec.mode = 0;
+        spec.stateKind = QStringLiteral("incoming_nearby");
+        spec.sessionId = QStringLiteral("preview-nearby");
         spec.title = QStringLiteral("Studio-Workstation");
-        spec.subtitle = QStringLiteral("Incoming encrypted transfer");
+        spec.subtitle = QStringLiteral("Incoming nearby transfer");
         spec.shortFingerprint = QStringLiteral("A84F-9C21-7E03-D51B");
         spec.authStatusText = QStringLiteral("Authenticated");
         spec.sasCode = QStringLiteral("482 915");
@@ -281,21 +325,33 @@ bool OverlayController::showPreviewWave(int mode, int freezeAtMs) {
         spec.filePreviewNames = QStringList{
             QStringLiteral("architecture-diagram.svg"),
             QStringLiteral("telemetry-benchmark.csv"),
-            QStringLiteral("release-notes-v1.1.md")
+            QStringLiteral("release-notes-v1.1.pdf")
         };
         spec.interactive = true;
         spec.allowTrustPin = true;
-    } else if (spec.mode == 1) {
+    } else if (clamped == 1) {
+        spec.mode = 1;
+        spec.stateKind = QStringLiteral("confirmed");
         spec.title = QStringLiteral("Connected to Studio-Workstation");
-        spec.subtitle = QStringLiteral("Authenticated encrypted transfer channel established");
+        spec.subtitle = QStringLiteral("Encrypted nearby connection established");
         spec.authStatusText = QStringLiteral("Confirmed");
         spec.verified = true;
         spec.interactive = false;
-    } else if (spec.mode == 3) {
+    } else if (clamped == 2) {
+        spec.mode = 2;
+        spec.stateKind = QStringLiteral("completed");
+        spec.title = QStringLiteral("Transfer complete");
+        spec.subtitle = QStringLiteral("Received 3 files, 18.4 MiB  ·  Verified with SHA-256");
+        spec.authStatusText = QStringLiteral("SHA-256");
+        spec.verified = true;
+        spec.interactive = false;
+    } else if (clamped == 3) {
+        spec.mode = 3;
+        spec.stateKind = QStringLiteral("sender_waiting");
         spec.sessionId = QStringLiteral("preview-pending");
         spec.title = QStringLiteral("Studio-Workstation");
         spec.subtitle = QStringLiteral("Waiting for recipient approval");
-        spec.authStatusText = QStringLiteral("Pending Approval");
+        spec.authStatusText = QStringLiteral("Waiting for approval");
         spec.sasCode = QStringLiteral("482 915");
         spec.verified = true;
         spec.fileCount = 2;
@@ -307,12 +363,44 @@ bool OverlayController::showPreviewWave(int mode, int freezeAtMs) {
         spec.interactive = true;
         spec.senderPending = true;
         spec.allowTrustPin = false;
-    } else {
-        spec.title = QStringLiteral("Transfer Verified");
-        spec.subtitle = QStringLiteral("3 files (18.4 MiB) — SHA-256 integrity confirmed");
-        spec.authStatusText = QStringLiteral("SHA-256");
-        spec.verified = true;
+    } else if (clamped == 4) {
+        spec.mode = 4;
+        spec.stateKind = QStringLiteral("declined");
+        spec.title = QStringLiteral("Transfer declined");
+        spec.subtitle = QStringLiteral("Studio-Workstation declined the transfer request");
         spec.interactive = false;
+        spec.cardOnly = true;
+    } else if (clamped == 5) {
+        spec.mode = 5;
+        spec.stateKind = QStringLiteral("failed");
+        spec.title = QStringLiteral("Connection failed");
+        spec.subtitle = QStringLiteral("Peer closed the connection before completion");
+        spec.interactive = false;
+        spec.cardOnly = true;
+    } else if (clamped == 6) {
+        spec.mode = 6;
+        spec.stateKind = QStringLiteral("cancelled");
+        spec.title = QStringLiteral("Transfer cancelled");
+        spec.subtitle = QStringLiteral("Transfer stopped before completion");
+        spec.interactive = false;
+        spec.cardOnly = true;
+    } else {
+        spec.mode = 0;
+        spec.stateKind = QStringLiteral("incoming_remote");
+        spec.sessionId = QStringLiteral("preview-remote");
+        spec.title = QStringLiteral("Kali-Laptop");
+        spec.subtitle = QStringLiteral("Incoming remote transfer");
+        spec.authStatusText = QStringLiteral("Remote · PAKE");
+        spec.sasCode = QStringLiteral("917 304");
+        spec.verified = true;
+        spec.fileCount = 2;
+        spec.totalSizeText = QStringLiteral("42.8 MiB");
+        spec.filePreviewNames = QStringList{
+            QStringLiteral("production-release-bundle.tar.gz"),
+            QStringLiteral("security-audit-report.pdf")
+        };
+        spec.interactive = true;
+        spec.allowTrustPin = false;
     }
     return launchWaveOverlayNow(spec);
 }
@@ -321,16 +409,23 @@ bool OverlayController::enqueueOrLaunchWave(const QueuedWaveSpec& spec) {
     if (!isActive())
         return launchWaveOverlayNow(spec);
 
-    if (m_activeMode == spec.mode || (m_queuedSpec.valid && m_queuedSpec.mode == spec.mode)) {
+    if ((m_activeMode == spec.mode && !spec.interactive) ||
+        (m_queuedSpec.valid && m_queuedSpec.mode == spec.mode && m_queuedSpec.stateKind == spec.stateKind)) {
         ++m_coalescedCount;
         return true;
     }
-    if (m_activeMode == 0 && spec.mode == 2) {
+    if (m_activeMode == 0 && spec.mode == 2 && m_cardWindow && m_cardWindow->property("interactiveCard").toBool()) {
         ++m_coalescedCount;
         return false;
     }
 
     m_queuedSpec = spec;
+    // Do not abort an in-flight confirmation water ripple (mode 1) when a fast transfer finishes in < 2 seconds;
+    // let the confirmation animation finish cleanly and automatically transition to the queued completion notification.
+    if (m_activeMode == 1 && m_wavePhaseActive && spec.stateKind == QLatin1String("completed")) {
+        return true;
+    }
+
     for (QQuickWindow* w : std::as_const(m_waveWindows)) {
         if (w) QMetaObject::invokeMethod(w, "dismiss");
     }
@@ -385,7 +480,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
 
     const double totalWaveMs = (spec.mode == 2) ? std::round(basePresetMs * 0.78) : basePresetMs;
     const double totalWaveSec = totalWaveMs / 1000.0;
-    const double cardRevealDelayMs = cfg.reducedMotion ? 0.0 : (totalWaveMs * 0.80);
+    const double cardRevealDelayMs = (cfg.reducedMotion || spec.cardOnly) ? 0.0 : (totalWaveMs * 0.80);
 
     QString adapterName = QStringLiteral("fallback");
     QString blurMode = QStringLiteral("meniscus-fallback");
@@ -395,7 +490,8 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     m_activeFirstFrameMs = 0.0;
     m_firstFrameRecorded = false;
     m_activeRefreshHz = screens.first()->refreshRate() > 10.0 ? screens.first()->refreshRate() : 60.0;
-    m_wavePhaseActive = !cfg.reducedMotion && (spec.freezeAtMs < 0);
+    const bool spawnWave = !spec.cardOnly && !cfg.reducedMotion && (spec.freezeAtMs < 0 || spec.freezeAtMs < static_cast<int>(totalWaveMs));
+    m_wavePhaseActive = spawnWave && (spec.freezeAtMs < 0);
     m_recordedWaveMs = 0.0;
     m_frameTimes.clear();
     m_cpuSyncTimes.clear();
@@ -406,7 +502,6 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     m_totalClock.start();
     const bool profileRhi = qEnvironmentVariableIntValue("ZENDROP_PROFILE_RHI") == 1;
 
-    const bool spawnWave = !cfg.reducedMotion && (spec.freezeAtMs < 0 || spec.freezeAtMs < static_cast<int>(totalWaveMs));
     if (spawnWave)
         ++m_snapshotEpoch;
 
@@ -524,11 +619,13 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     if (anyFrozenSnapshot && spec.freezeAtMs < 0)
         startWindowChangeSafetyWatch();
 
-    // 2. Spawn compact top-right undistorted arrival card window on primary target screen
+    // 2. Spawn floating top-center frosted-glass notification window on primary target screen
     QScreen* primaryScr = screens.first();
     m_cardWindow = qobject_cast<QQuickWindow*>(cardComp.create());
     if (m_cardWindow) {
         m_cardWindow->setProperty("waveMode", spec.mode);
+        m_cardWindow->setProperty("stateKind", spec.stateKind);
+        m_cardWindow->setProperty("cardOnly", spec.cardOnly);
         m_cardWindow->setProperty("sessionId", spec.sessionId);
         m_cardWindow->setProperty("headline", spec.title);
         m_cardWindow->setProperty("detailText", spec.subtitle);
@@ -546,25 +643,34 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
         m_cardWindow->setProperty("totalDurationSec", totalWaveSec);
         m_cardWindow->setProperty("revealDelayMs", cardRevealDelayMs);
         m_cardWindow->setProperty("freezeAtSec", spec.freezeAtMs >= 0 ? (static_cast<double>(spec.freezeAtMs) / 1000.0) : -1.0);
+        m_cardWindow->setProperty("isDarkTheme", isDark);
         m_cardWindow->setProperty("accentPrimary", primaryCol);
         m_cardWindow->setProperty("accentSecondary", secondaryCol);
         m_cardWindow->setProperty("cardSurface", cardBg);
         m_cardWindow->setProperty("cardText", cardText);
 
         bool cardOk = false;
+        bool nativeCardBlur = false;
         if (m_env.displayServer == QLatin1String("wayland") && WaylandOverlayAdapter::isAvailable()) {
             cardOk = WaylandOverlayAdapter::configureArrivalCardSurface(m_cardWindow, primaryScr, spec.interactive);
+            nativeCardBlur = cardOk && WaylandOverlayAdapter::nativeBackdropBlurActive();
             if (cardOk && adapterName == QLatin1String("fallback")) {
                 adapterName = QStringLiteral("wayland-layer-shell");
-                blurMode = QStringLiteral("reduced-motion");
+                blurMode = nativeCardBlur
+                    ? QStringLiteral("wayland-compositor-backdrop-blur")
+                    : QStringLiteral("translucent-charcoal-fallback");
             }
         } else if (m_env.displayServer == QLatin1String("x11") && X11OverlayAdapter::isComposited()) {
             cardOk = X11OverlayAdapter::configureArrivalCardWindow(m_cardWindow, primaryScr, spec.interactive);
+            nativeCardBlur = cardOk && X11OverlayAdapter::supportsNativeBackdropBlur();
             if (cardOk && adapterName == QLatin1String("fallback")) {
                 adapterName = QStringLiteral("x11-composited");
-                blurMode = QStringLiteral("reduced-motion");
+                blurMode = nativeCardBlur
+                    ? QStringLiteral("x11-compositor-backdrop-blur")
+                    : QStringLiteral("translucent-charcoal-fallback");
             }
         }
+        m_cardWindow->setProperty("nativeBlurActive", nativeCardBlur);
 
         if (!cardOk) {
             m_cardWindow->deleteLater();
@@ -578,13 +684,32 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
             return false;
         }
 
+        if (!spawnWave && spec.freezeAtMs < 0) {
+            connect(m_cardWindow, &QQuickWindow::frameSwapped, this, [this]() {
+                if (!m_firstFrameRecorded) {
+                    m_firstFrameRecorded = true;
+                    m_activeFirstFrameMs = static_cast<double>(m_totalClock.nsecsElapsed()) / 1e6;
+                }
+                if (m_frameClock.isValid()) {
+                    const double dt = static_cast<double>(m_frameClock.nsecsElapsed()) / 1e6;
+                    // Only record active animation frames (descent & retraction), ignoring the static passive hold pause
+                    if (dt < 80.0)
+                        m_frameTimes.append(dt);
+                }
+                m_frameClock.start();
+            });
+        }
+
         connect(m_cardWindow, SIGNAL(accepted(QString,bool)), this, SIGNAL(requestAccepted(QString,bool)));
         connect(m_cardWindow, SIGNAL(declined(QString)), this, SIGNAL(requestDeclined(QString)));
         connect(m_cardWindow, SIGNAL(cancelled(QString)), this, SIGNAL(pendingRequestCancelled(QString)));
         connect(m_cardWindow, SIGNAL(finished()), this, SLOT(onCardFinished()));
         m_cardWindow->show();
-        if (adapterName == QLatin1String("x11-composited") && !spec.interactive)
-            X11OverlayAdapter::makeFullClickThrough(m_cardWindow);
+        if (adapterName == QLatin1String("x11-composited")) {
+            X11OverlayAdapter::applyNativeBlurHintIfSupported(m_cardWindow);
+            if (!spec.interactive)
+                X11OverlayAdapter::makeFullClickThrough(m_cardWindow);
+        }
     }
 
     m_activeAdapterName = adapterName;
@@ -731,6 +856,7 @@ void OverlayController::destroyAllWindowsNow() {
         m_cardWindow->deleteLater();
         m_cardWindow = nullptr;
     }
+    ::malloc_trim(0);
 }
 
 } // namespace zendrop

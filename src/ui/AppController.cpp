@@ -71,10 +71,10 @@ AppController::AppController(Identity* identity,
 
         const QString totalSz = s.previewFileCount > 0 ? formatBytes(s.previewTotalBytes) : QString();
         const QString desc = s.previewFileCount > 0
-            ? QStringLiteral("Nearby TLS 1.3 · Encrypted transfer")
+            ? QStringLiteral("Incoming nearby transfer")
             : (s.trusted
-               ? QStringLiteral("Trusted device wants to start an encrypted session.")
-               : QStringLiteral("Wants to connect over TLS 1.3 · Code %1").arg(s.sasCode));
+               ? QStringLiteral("Trusted device wants to start an encrypted session")
+               : QStringLiteral("Incoming nearby connection request"));
 
         bool shown = false;
         if (m_overlay) {
@@ -88,7 +88,9 @@ AppController::AppController(Identity* identity,
                 s.previewFileCount,
                 totalSz,
                 s.previewFileNames,
-                desc);
+                desc,
+                true,
+                false);
         }
         if (!shown) {
             sendDesktopNotification(QStringLiteral("ZenDrop request from ") + s.peerDisplayName, desc);
@@ -106,8 +108,10 @@ AppController::AppController(Identity* identity,
         syncTrustToDiscovery();
         emit trustedChanged();
         setBanner(QStringLiteral("Connected to %1 (TLS 1.3 · %2)").arg(s.peerDisplayName, s.sasCode), false);
+        if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
+            m_uiLoader();
         if (m_overlay && m_overlay->hasQmlEngine())
-            m_overlay->showConnectionConfirmed(s.peerDisplayName);
+            m_overlay->showConnectionConfirmed(s.peerDisplayName, QStringLiteral("Encrypted nearby connection established"));
         emit navigateToTab(1);
 
         if (m_autoSendStagedOnConfirm && s.initiator && !m_selectedPaths.isEmpty()) {
@@ -129,8 +133,20 @@ AppController::AppController(Identity* identity,
             m_activeSessionId.clear();
             emit sessionChanged();
         }
-        if (m_overlay)
+        const QString who = peerName.isEmpty() ? QStringLiteral("Recipient") : peerName;
+        if (m_overlay && m_overlay->hasQmlEngine()) {
+            if (reason.contains(QLatin1String("cancel"), Qt::CaseInsensitive)) {
+                m_overlay->showStatusToast(QStringLiteral("cancelled"),
+                                           QStringLiteral("Transfer cancelled"),
+                                           QStringLiteral("Connection request cancelled"));
+            } else {
+                m_overlay->showStatusToast(QStringLiteral("declined"),
+                                           QStringLiteral("Transfer declined"),
+                                           QStringLiteral("%1 declined the transfer request").arg(who));
+            }
+        } else if (m_overlay) {
             m_overlay->dismissActive(true);
+        }
         setBanner(QStringLiteral("Connection with %1 %2").arg(peerName.isEmpty() ? QStringLiteral("peer") : peerName, reason.toLower()), false);
     });
 
@@ -145,8 +161,13 @@ AppController::AppController(Identity* identity,
             m_activeSessionId.clear();
             emit sessionChanged();
         }
-        if (m_overlay)
+        if (m_overlay && m_overlay->hasQmlEngine()) {
+            m_overlay->showStatusToast(QStringLiteral("failed"),
+                                       QStringLiteral("Connection failed"),
+                                       reason.isEmpty() ? QStringLiteral("Unable to establish encrypted nearby connection") : reason);
+        } else if (m_overlay) {
             m_overlay->dismissActive(true);
+        }
         setBanner(reason, true);
     });
 
@@ -181,8 +202,20 @@ AppController::AppController(Identity* identity,
         }
         emit transfersChanged();
         syncTrayState();
-        if (ts.status == QLatin1String("cancelled") || ts.status == QLatin1String("rejected"))
+        if (ts.status == QLatin1String("cancelled") || ts.status == QLatin1String("rejected")) {
             emit historyChanged();
+            if (m_overlay && m_overlay->hasQmlEngine()) {
+                if (ts.status == QLatin1String("cancelled")) {
+                    m_overlay->showStatusToast(QStringLiteral("cancelled"),
+                                               QStringLiteral("Transfer cancelled"),
+                                               QStringLiteral("Transfer stopped before completion"));
+                } else {
+                    m_overlay->showStatusToast(QStringLiteral("declined"),
+                                               QStringLiteral("Transfer declined"),
+                                               QStringLiteral("File transfer offer declined"));
+                }
+            }
+        }
     });
 
     connect(m_engine, &TransferEngine::transferCompleted, this, [this](const TransferState& ts) {
@@ -193,12 +226,16 @@ AppController::AppController(Identity* identity,
         emit transfersChanged();
         emit historyChanged();
         syncTrayState();
-        const QString msg = QStringLiteral("%1 %2 file(s) (%3) — SHA-256 verified")
-            .arg(ts.direction == QLatin1String("receive") ? QStringLiteral("Received") : QStringLiteral("Sent"))
+        const QString verb = ts.direction == QLatin1String("receive") ? QStringLiteral("Received") : QStringLiteral("Sent");
+        const QString fileWord = ts.files.size() == 1 ? QStringLiteral("file") : QStringLiteral("files");
+        const QString toastSub = QStringLiteral("%1 %2 %3, %4  ·  Verified with SHA-256")
+            .arg(verb)
             .arg(ts.files.size())
-            .arg(formatBytes(ts.totalBytes));
-        setBanner(msg, false);
-        sendDesktopNotification(QStringLiteral("ZenDrop transfer complete"), msg);
+            .arg(fileWord, formatBytes(ts.totalBytes));
+        setBanner(toastSub, false);
+        if (m_overlay && m_overlay->hasQmlEngine())
+            m_overlay->showStatusToast(QStringLiteral("completed"), QStringLiteral("Transfer complete"), toastSub);
+        sendDesktopNotification(QStringLiteral("ZenDrop transfer complete"), toastSub);
     });
 
     connect(m_engine, &TransferEngine::transferFailed, this, [this](const TransferState& ts) {
@@ -209,7 +246,12 @@ AppController::AppController(Identity* identity,
         emit transfersChanged();
         emit historyChanged();
         syncTrayState();
-        setBanner(QStringLiteral("Transfer failed: ") + ts.errorMessage, true);
+        const QString errText = ts.errorMessage.isEmpty()
+            ? QStringLiteral("Connection interrupted before completion")
+            : ts.errorMessage;
+        setBanner(QStringLiteral("Transfer failed: ") + errText, true);
+        if (m_overlay && m_overlay->hasQmlEngine())
+            m_overlay->showStatusToast(QStringLiteral("failed"), QStringLiteral("Transfer failed"), errText);
     });
 
     connect(m_engine, &TransferEngine::peerRequestedFiles, this, [this](const QString& /*sid*/, const QString& peerName, const QString& note) {
@@ -701,6 +743,18 @@ void AppController::connectToDevice(const QString& deviceId) {
         m_hasActiveSession = true;
         emit sessionChanged();
         setBanner(QStringLiteral("Request sent to %1 — awaiting approval").arg(p.displayName), false);
+        if (m_overlay && m_overlay->hasQmlEngine()) {
+            m_overlay->showSenderPendingApproval(
+                sid,
+                p.displayName,
+                QStringLiteral("Waiting for approval"),
+                QString(),
+                pCount,
+                pCount > 0 ? formatBytes(pBytes) : QString(),
+                pNames,
+                QStringLiteral("Waiting for recipient approval"),
+                /*withWave=*/false);
+        }
     }
 }
 
@@ -722,15 +776,28 @@ void AppController::connectManual(const QString& host, int port) {
 
     const QString sid = m_engine->connectToPeer(h, static_cast<quint16>(port), {}, {}, {}, pCount, pBytes, pNames);
     if (!sid.isEmpty()) {
+        const QString peerLabel = QStringLiteral("%1:%2").arg(h).arg(port);
         m_activeSessionId = sid;
         m_activeSession = PeerSessionInfo{};
         m_activeSession.sessionId = sid;
-        m_activeSession.peerDisplayName = QStringLiteral("%1:%2").arg(h).arg(port);
+        m_activeSession.peerDisplayName = peerLabel;
         m_activeSession.state = QStringLiteral("pending");
         m_activeSession.initiator = true;
         m_hasActiveSession = true;
         emit sessionChanged();
-        setBanner(QStringLiteral("Connecting to %1:%2 over TLS 1.3…").arg(h).arg(port), false);
+        setBanner(QStringLiteral("Connecting to %1 over TLS 1.3…").arg(peerLabel), false);
+        if (m_overlay && m_overlay->hasQmlEngine()) {
+            m_overlay->showSenderPendingApproval(
+                sid,
+                peerLabel,
+                QStringLiteral("Waiting for approval"),
+                QString(),
+                pCount,
+                pCount > 0 ? formatBytes(pBytes) : QString(),
+                pNames,
+                QStringLiteral("Waiting for recipient approval"),
+                /*withWave=*/false);
+        }
     }
 }
 
@@ -762,6 +829,18 @@ void AppController::connectPairQr(const QString& uri) {
         m_hasActiveSession = true;
         emit sessionChanged();
         setBanner(QStringLiteral("Pairing with %1 using pinned certificate…").arg(qr.displayName), false);
+        if (m_overlay && m_overlay->hasQmlEngine()) {
+            m_overlay->showSenderPendingApproval(
+                sid,
+                qr.displayName,
+                QStringLiteral("Waiting for approval"),
+                QString(),
+                pCount,
+                pCount > 0 ? formatBytes(pBytes) : QString(),
+                pNames,
+                QStringLiteral("Waiting for recipient approval"),
+                /*withWave=*/false);
+        }
     }
 }
 
@@ -785,8 +864,9 @@ void AppController::acceptIncomingRequest(const QString& sessionId, bool trustPe
 }
 
 void AppController::declineIncomingRequest(const QString& sessionId) {
-    if (m_overlay)
-        m_overlay->dismissActive(true);
+    const QString peerName = (m_hasPendingRequest && m_pendingRequest.sessionId == sessionId)
+        ? m_pendingRequest.peerDisplayName
+        : QString();
     if (sessionId.startsWith(QLatin1String("rm-"))) {
         if (m_hasPendingRequest && m_pendingRequest.sessionId == sessionId) {
             m_hasPendingRequest = false;
@@ -797,13 +877,33 @@ void AppController::declineIncomingRequest(const QString& sessionId) {
             m_wormhole->declineIncomingOffer();
         return;
     }
+    if (m_hasPendingRequest && m_pendingRequest.sessionId == sessionId) {
+        m_hasPendingRequest = false;
+        emit pendingRequestChanged();
+    }
     m_engine->declineConnection(sessionId);
+    if (m_overlay && m_overlay->hasQmlEngine()) {
+        m_overlay->showStatusToast(
+            QStringLiteral("declined"),
+            QStringLiteral("Transfer declined"),
+            peerName.isEmpty()
+                ? QStringLiteral("Incoming transfer request declined")
+                : QStringLiteral("Declined request from %1").arg(peerName));
+    } else if (m_overlay) {
+        m_overlay->dismissActive(true);
+    }
 }
 
 void AppController::cancelOutgoingConnection() {
     m_autoSendStagedOnConfirm = false;
-    if (m_hasActiveSession && m_activeSession.state == QLatin1String("pending"))
+    if (m_hasActiveSession && m_activeSession.state == QLatin1String("pending")) {
         m_engine->cancelPendingConnection(m_activeSessionId);
+        if (m_overlay && m_overlay->hasQmlEngine()) {
+            m_overlay->showStatusToast(QStringLiteral("cancelled"),
+                                       QStringLiteral("Transfer cancelled"),
+                                       QStringLiteral("Connection request cancelled"));
+        }
+    }
 }
 
 void AppController::disconnectSession() {
@@ -1130,12 +1230,13 @@ WormholeEngine* AppController::ensureWormholeEngine() {
             const bool ok = m_overlay->showSenderPendingApproval(
                 sid,
                 peerName,
-                QStringLiteral("Pending Approval"),
+                QStringLiteral("Waiting for approval"),
                 verifierCode,
                 fileCount,
                 formatBytes(totalBytes),
                 previewNames,
-                QStringLiteral("Remote recipient authenticated · Awaiting acceptance"));
+                QStringLiteral("Waiting for recipient approval"),
+                /*withWave=*/true);
             if (ok) ++m_remoteOverlayCount;
         }
         setBanner(QStringLiteral("Authenticated with %1 · Waiting for recipient acceptance").arg(peerName), false);
@@ -1162,7 +1263,7 @@ WormholeEngine* AppController::ensureWormholeEngine() {
             m_uiLoader();
 
         const QString szText = formatBytes(offer.uncompressedBytes);
-        const QString desc = QStringLiteral("Remote Magic Wormhole · PAKE verified");
+        const QString desc = QStringLiteral("Incoming remote transfer");
         bool shown = false;
         if (m_overlay) {
             shown = m_overlay->showIncomingRequest(
@@ -1176,7 +1277,8 @@ WormholeEngine* AppController::ensureWormholeEngine() {
                 szText,
                 offer.previewFileNames,
                 desc,
-                false);
+                false,
+                true);
             if (shown) ++m_remoteOverlayCount;
         }
         if (!shown) {
@@ -1194,7 +1296,7 @@ WormholeEngine* AppController::ensureWormholeEngine() {
         if (m_overlay && m_overlay->hasQmlEngine()) {
             const bool ok = m_overlay->showConnectionConfirmed(
                 peerName,
-                QStringLiteral("Magic Wormhole · %1 · End-to-End Encrypted").arg(transportMode));
+                QStringLiteral("Encrypted %1 connection established").arg(transportMode));
             if (ok) ++m_remoteOverlayCount;
         }
         setBanner(QStringLiteral("Connected to %1 via %2 — streaming encrypted files").arg(peerName, transportMode), false);
@@ -1225,10 +1327,15 @@ WormholeEngine* AppController::ensureWormholeEngine() {
         emit historyChanged();
         emit transfersChanged();
         const QString verb = wasSender ? QStringLiteral("Sent") : QStringLiteral("Received");
-        const QString msg = QStringLiteral("%1 %2 (%3) via %4 — SHA-256 verified")
-            .arg(verb, h.fileSummary, formatBytes(totalBytes), transportMode);
-        setBanner(msg, false);
-        sendDesktopNotification(QStringLiteral("ZenDrop remote transfer complete"), msg);
+        const QString fileWord = fileCount == 1 ? QStringLiteral("file") : QStringLiteral("files");
+        const QString toastSub = QStringLiteral("%1 %2 %3, %4  ·  Verified with SHA-256")
+            .arg(verb)
+            .arg(fileCount)
+            .arg(fileWord, formatBytes(totalBytes));
+        setBanner(toastSub, false);
+        if (m_overlay && m_overlay->hasQmlEngine())
+            m_overlay->showStatusToast(QStringLiteral("completed"), QStringLiteral("Transfer complete"), toastSub);
+        sendDesktopNotification(QStringLiteral("ZenDrop remote transfer complete"), toastSub);
     });
 
     connect(m_wormhole.get(), &WormholeEngine::sessionEnded, this,
@@ -1239,11 +1346,36 @@ WormholeEngine* AppController::ensureWormholeEngine() {
             m_pendingRequestIsRemote = false;
             emit pendingRequestChanged();
         }
-        // IMPORTANT (Section 2 & 3): Never play confirmation animation on Decline, Expire, Cancel, or Failure;
-        // smoothly retract any settled pending/acceptance top-center panel upward!
+        // IMPORTANT (Section 2 & 3): Never play confirmation animation on Decline, Expire, Cancel, or Failure!
+        // Retract any active panel and present a card-only top-center status toast (0 water ripples).
         if (termState != WormholeEngine::State::Completed) {
-            if (m_overlay && m_overlay->isActive())
+            if (m_overlay && m_overlay->hasQmlEngine()) {
+                if (termState == WormholeEngine::State::Declined) {
+                    m_overlay->showStatusToast(
+                        QStringLiteral("declined"),
+                        QStringLiteral("Transfer declined"),
+                        reason.isEmpty() ? QStringLiteral("Recipient declined the transfer request") : reason);
+                } else if (termState == WormholeEngine::State::Cancelled) {
+                    m_overlay->showStatusToast(
+                        QStringLiteral("cancelled"),
+                        QStringLiteral("Transfer cancelled"),
+                        QStringLiteral("Transfer stopped before completion"));
+                } else if (termState == WormholeEngine::State::Expired) {
+                    m_overlay->showStatusToast(
+                        QStringLiteral("failed"),
+                        QStringLiteral("Invitation expired"),
+                        reason.isEmpty() ? QStringLiteral("One-time invitation code expired") : reason);
+                } else if (termState == WormholeEngine::State::Failed) {
+                    m_overlay->showStatusToast(
+                        QStringLiteral("failed"),
+                        QStringLiteral("Connection failed"),
+                        reason.isEmpty() ? QStringLiteral("Unable to complete remote connection") : reason);
+                } else if (m_overlay->isActive()) {
+                    m_overlay->dismissActive(true);
+                }
+            } else if (m_overlay && m_overlay->isActive()) {
                 m_overlay->dismissActive(true);
+            }
             const bool isErr = (termState == WormholeEngine::State::Failed || termState == WormholeEngine::State::Expired);
             setBanner(reason, isErr);
         }

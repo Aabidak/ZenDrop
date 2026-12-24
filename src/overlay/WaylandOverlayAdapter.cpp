@@ -68,11 +68,17 @@ bool sendHyprlandIpcCommand(const QByteArray& cmd, QByteArray* replyOut) {
     if (sig.isEmpty())
         return false;
     QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    const QString fallbackXdg = QStringLiteral("/run/user/%1").arg(::getuid());
     if (xdg.isEmpty())
-        xdg = QStringLiteral("/run/user/%1").arg(::getuid());
+        xdg = fallbackXdg;
 
-    const QString sockPath = QStringLiteral("%1/hypr/%2/.socket.sock").arg(xdg, sig);
-    const QByteArray rawPath = QFile::encodeName(sockPath);
+    QString sockPath = QStringLiteral("%1/hypr/%2/.socket.sock").arg(xdg, sig);
+    QByteArray rawPath = QFile::encodeName(sockPath);
+    if ((rawPath.isEmpty() || static_cast<size_t>(rawPath.size()) >= sizeof(sockaddr_un::sun_path) || !QFile::exists(sockPath)) &&
+        xdg != fallbackXdg) {
+        sockPath = QStringLiteral("%1/hypr/%2/.socket.sock").arg(fallbackXdg, sig);
+        rawPath = QFile::encodeName(sockPath);
+    }
     if (rawPath.isEmpty() || static_cast<size_t>(rawPath.size()) >= sizeof(sockaddr_un::sun_path))
         return false;
 
@@ -130,7 +136,8 @@ bool WaylandOverlayAdapter::ensureHyprlandLayerBlurRule() {
 
     QByteArray optReply;
     if (sendHyprlandIpcCommand(QByteArrayLiteral("j/getoption decoration:blur:enabled"), &optReply)) {
-        if (optReply.contains("\"int\": 0") || optReply.contains("\"int\":0")) {
+        if (optReply.contains("\"int\": 0") || optReply.contains("\"int\":0") ||
+            optReply.contains("\"bool\": false") || optReply.contains("\"bool\":false")) {
             g_hyprBlurActive = false;
             return false;
         }
@@ -140,12 +147,16 @@ bool WaylandOverlayAdapter::ensureHyprlandLayerBlurRule() {
     // and no_anim = true: our single-pass precompiled QSB shader renders both the gentle 0-400ms
     // satin frost and the single top-center (0.50, 0.00) refractive water ripple directly from the
     // event-scoped GPU texture, avoiding redundant per-frame compositor blur overhead and maintaining
-    // locked 144.00 Hz presentation!
+    // locked 144.00 Hz presentation.
+    // Register floating top-center notification surface ("zendrop-card") with genuine compositor
+    // dual-Kawase backdrop blur (blur = true) and ignore_alpha = 0.34 so only the 26px continuous
+    // rounded glass body (alpha >= 0.53) is blurred while the soft elevation shadow (alpha <= 0.28)
+    // and transparent margin remain crisp and unblurred.
     QByteArray r1, r2;
     const QByteArray luaWave = QByteArrayLiteral(
         "eval hl.layer_rule({ match = { namespace = \"zendrop-overlay\" }, blur = false, no_anim = true })");
     const QByteArray luaCard = QByteArrayLiteral(
-        "eval hl.layer_rule({ match = { namespace = \"zendrop-card\" }, no_anim = true })");
+        "eval hl.layer_rule({ match = { namespace = \"zendrop-card\" }, blur = true, xray = false, ignore_alpha = 0.34, no_anim = true })");
     if (sendHyprlandIpcCommand(luaWave, &r1) && r1.startsWith("ok")) {
         sendHyprlandIpcCommand(luaCard, &r2);
         g_hyprBlurActive = true;
@@ -155,6 +166,8 @@ bool WaylandOverlayAdapter::ensureHyprlandLayerBlurRule() {
     const QByteArray confCmd = QByteArrayLiteral(
         "[[BATCH]]keyword layerrule blur 0, match:namespace zendrop-overlay ; "
         "keyword layerrule no_anim 1, match:namespace zendrop-overlay ; "
+        "keyword layerrule blur 1, match:namespace zendrop-card ; "
+        "keyword layerrule ignore_alpha 0.34, match:namespace zendrop-card ; "
         "keyword layerrule no_anim 1, match:namespace zendrop-card");
     if (sendHyprlandIpcCommand(confCmd, &r1) && r1.contains("ok")) {
         g_hyprBlurActive = true;

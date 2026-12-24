@@ -64,7 +64,8 @@ public:
                              const QString& totalSizeText,
                              const QStringList& filePreviewNames,
                              const QString& description,
-                             bool allowTrustPin = true);
+                             bool allowTrustPin = true,
+                             bool isRemote = false);
     bool showSenderPendingApproval(const QString& sessionId,
                                    const QString& peerName,
                                    const QString& authStatusText,
@@ -72,9 +73,11 @@ public:
                                    int fileCount,
                                    const QString& totalSizeText,
                                    const QStringList& filePreviewNames,
-                                   const QString& description);
+                                   const QString& description,
+                                   bool withWave = true);
     bool showConnectionConfirmed(const QString& peerName, const QString& channelSubtitle = {});
-    bool showTransferComplete(const QString& summary);
+    bool showTransferComplete(const QString& summary, bool withWave = true);
+    bool showStatusToast(const QString& stateKind, const QString& title, const QString& subtitle);
     bool showPreviewWave(int mode, int freezeAtMs = -1);
     void dismissActive(bool gracefulFade = true);
 
@@ -96,6 +99,7 @@ private:
     struct QueuedWaveSpec {
         bool valid = false;
         int mode = 0;
+        QString stateKind;
         QString sessionId;
         QString title;
         QString subtitle;
@@ -109,6 +113,7 @@ private:
         bool interactive = false;
         bool senderPending = false;
         bool allowTrustPin = true;
+        bool cardOnly = false;
         int freezeAtMs = -1;
     };
 

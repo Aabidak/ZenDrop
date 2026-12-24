@@ -85,9 +85,13 @@ bool X11OverlayAdapter::configureArrivalCardWindow(QWindow* window, QScreen* scr
 
     if (screen) {
         window->setScreen(screen);
-        const QRect sg = screen->geometry();
-        const int w = window->width() > 50 ? window->width() : (interactive ? 436 : 384);
-        window->setPosition(sg.left() + (sg.width() - w) / 2, sg.top());
+        const auto recenter = [window, screen, interactive]() {
+            const QRect sg = screen->geometry();
+            const int w = window->width() > 50 ? window->width() : (interactive ? 494 : 474);
+            window->setPosition(sg.left() + (sg.width() - w) / 2, sg.top());
+        };
+        recenter();
+        QObject::connect(window, &QWindow::widthChanged, window, [recenter](int) { recenter(); });
     }
     return true;
 }

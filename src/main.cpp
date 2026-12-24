@@ -258,7 +258,7 @@ int main(int argc, char* argv[]) {
         });
         QTimer::singleShot(250, &controller, [&controller, &overlayController, previewWaveMode, previewFreezeMs]() {
             controller.previewFluidWave(previewWaveMode, previewFreezeMs);
-            if (previewFreezeMs < 0 && (previewWaveMode == 0 || previewWaveMode == 3)) {
+            if (previewFreezeMs < 0 && (previewWaveMode == 0 || previewWaveMode == 3 || previewWaveMode == 7)) {
                 QTimer::singleShot(2850, &overlayController, [&overlayController]() {
                     overlayController.dismissActive(true);
                 });
