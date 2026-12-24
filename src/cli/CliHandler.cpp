@@ -9,6 +9,7 @@
 #include "../core/SingleInstance.h"
 #include "../core/TransferEngine.h"
 #include "../core/WormholeEngine.h"
+#include "../desktop/FileManagerAdapter.h"
 #include "../ui/QrSvg.h"
 
 #include <QCoreApplication>
@@ -57,6 +58,8 @@ void printHelp() {
         << "  zendrop history [--clear] [--filter TAG] [--search Q] [--json]\n"
         << "                                           View, search, filter, or clear transfer history\n"
         << "  zendrop status [--json]                  Show device identity, environment & status\n"
+        << "  zendrop integrate [status|install|uninstall] [--fm <auto|all|id>] [--json]\n"
+        << "                                           Manage 'Share with ZenDrop' file-manager menus\n"
         << "  zendrop settings [get|set <key> <val>]   View or update local XDG settings\n"
         << "  zendrop --help | --version               Show help or version\n";
 }
@@ -165,7 +168,7 @@ bool CliHandler::isCliCommand(const QStringList& args) {
         QStringLiteral("resume"), QStringLiteral("cancel"),
         QStringLiteral("retry"), QStringLiteral("status"),
         QStringLiteral("history"), QStringLiteral("trust"),
-        QStringLiteral("settings")
+        QStringLiteral("integrate"), QStringLiteral("settings")
     };
     if (cliCmds.contains(a1)) {
         if (a1 == QLatin1String("send")) {
@@ -187,11 +190,14 @@ int CliHandler::run(int argc, char* argv[]) {
     app.setApplicationVersion(QStringLiteral("1.1.0"));
 
     const QStringList args = app.arguments();
-    const QString cmd = args.size() >= 2 ? args[1] : QStringLiteral("--help");
-    const bool jsonMode = args.contains(QStringLiteral("--json"));
+    const int endOfOptsIdx = args.indexOf(QStringLiteral("--"));
+    // Strict POSIX `--` end-of-options boundary (CWE-88): never interpret filenames after `--` as CLI flags!
+    const QStringList optArgs = (endOfOptsIdx > 0) ? args.mid(0, endOfOptsIdx) : args;
+    const QString cmd = optArgs.size() >= 2 ? optArgs[1] : QStringLiteral("--help");
+    const bool jsonMode = optArgs.contains(QStringLiteral("--json"));
 
     if (cmd == QLatin1String("--help") || cmd == QLatin1String("-h") ||
-        args.contains(QStringLiteral("--help")) || args.contains(QStringLiteral("-h"))) {
+        optArgs.contains(QStringLiteral("--help")) || optArgs.contains(QStringLiteral("-h"))) {
         printHelp();
         return 0;
     }
@@ -238,9 +244,108 @@ int CliHandler::run(int argc, char* argv[]) {
                       << "  Device      : " << cfg.settings().deviceName.toStdString() << " (" << ident.shortFingerprint().toStdString() << ")\n"
                       << "  LAN Address : " << out[QStringLiteral("localAddress")].toString().toStdString() << "\n"
                       << "  Receive Dir : " << cfg.settings().receiveDir.toStdString() << "\n"
-                      << "  Desktop     : " << env.desktopEnvironment.toStdString() << " / " << env.displayServer.toStdString()
-                      << " (" << env.overlayMode.toStdString() << ")\n"
+                      << "  Desktop     : " << env.desktopEnvironment.toStdString() << " [" << env.desktopId.toStdString() << "] / "
+                      << env.displayServer.toStdString() << " (" << env.compositor.toStdString() << ")\n"
+                      << "  Visual Tier : " << env.visualTier.toStdString() << " (" << env.overlayMode.toStdString() << ")\n"
                       << "  Running GUI : " << (guiRunning ? "yes" : "no") << "\n";
+        }
+        return 0;
+    }
+
+    // -------------------------------------------------------------------------
+    // INTEGRATE (status | install | uninstall) [--fm auto|all|thunar|dolphin|...]
+    // -------------------------------------------------------------------------
+    if (cmd == QLatin1String("integrate")) {
+        QString sub = QStringLiteral("status");
+        if (args.size() >= 3 && !args[2].startsWith(QLatin1String("--")))
+            sub = args[2].trimmed().toLower();
+
+        QString targetFm = QStringLiteral("auto");
+        const int fmi = optArgs.indexOf(QStringLiteral("--fm"));
+        if (fmi > 0 && fmi + 1 < optArgs.size())
+            targetFm = optArgs[fmi + 1].trimmed().toLower();
+
+        if (sub == QLatin1String("install")) {
+            QStringList changed;
+            QString fmErr;
+            bool ok = true;
+            if (targetFm == QLatin1String("auto")) {
+                FileManagerAdapter::installDetected(&changed, &fmErr);
+                ok = fmErr.isEmpty() || !changed.isEmpty();
+            } else if (targetFm == QLatin1String("all")) {
+                for (const auto& st : FileManagerAdapter::listAll()) {
+                    if (FileManagerAdapter::install(st.id, &fmErr))
+                        changed.append(st.id);
+                    else
+                        ok = false;
+                }
+            } else {
+                ok = FileManagerAdapter::install(targetFm, &fmErr);
+                if (ok) changed.append(targetFm);
+            }
+            SingleInstance::sendCommand(QJsonObject{{QStringLiteral("action"), QStringLiteral("reload_settings")}}, nullptr, 150);
+            if (jsonMode) {
+                QJsonArray arr;
+                for (const QString& id : changed) arr.append(id);
+                QJsonObject o{{QStringLiteral("ok"), ok}, {QStringLiteral("action"), QStringLiteral("install")}, {QStringLiteral("installed"), arr}};
+                if (!fmErr.isEmpty()) o[QStringLiteral("error")] = fmErr;
+                std::cout << QJsonDocument(o).toJson(QJsonDocument::Indented).toStdString();
+            } else if (ok) {
+                std::cout << "Enabled 'Share with ZenDrop' for: "
+                          << (changed.isEmpty() ? "(none detected)" : changed.join(QStringLiteral(", ")).toStdString()) << "\n";
+            } else {
+                std::cerr << "zendrop integrate: " << fmErr.toStdString() << "\n";
+            }
+            return ok ? 0 : 1;
+        }
+
+        if (sub == QLatin1String("uninstall") || sub == QLatin1String("remove")) {
+            QStringList removed;
+            QString fmErr;
+            bool ok = true;
+            if (targetFm == QLatin1String("auto") || targetFm == QLatin1String("all")) {
+                for (const auto& st : FileManagerAdapter::listAll()) {
+                    if (st.actionInstalled) {
+                        if (FileManagerAdapter::uninstall(st.id, &fmErr))
+                            removed.append(st.id);
+                        else
+                            ok = false;
+                    }
+                }
+            } else {
+                ok = FileManagerAdapter::uninstall(targetFm, &fmErr);
+                if (ok) removed.append(targetFm);
+            }
+            SingleInstance::sendCommand(QJsonObject{{QStringLiteral("action"), QStringLiteral("reload_settings")}}, nullptr, 150);
+            if (jsonMode) {
+                QJsonArray arr;
+                for (const QString& id : removed) arr.append(id);
+                QJsonObject o{{QStringLiteral("ok"), ok}, {QStringLiteral("action"), QStringLiteral("uninstall")}, {QStringLiteral("removed"), arr}};
+                if (!fmErr.isEmpty()) o[QStringLiteral("error")] = fmErr;
+                std::cout << QJsonDocument(o).toJson(QJsonDocument::Indented).toStdString();
+            } else if (ok) {
+                std::cout << "Removed 'Share with ZenDrop' from: "
+                          << (removed.isEmpty() ? "(none installed)" : removed.join(QStringLiteral(", ")).toStdString()) << "\n";
+            } else {
+                std::cerr << "zendrop integrate: " << fmErr.toStdString() << "\n";
+            }
+            return ok ? 0 : 1;
+        }
+
+        // Default: status
+        const auto list = FileManagerAdapter::listAll();
+        if (jsonMode) {
+            std::cout << QJsonDocument(FileManagerAdapter::toJsonArray(list)).toJson(QJsonDocument::Indented).toStdString();
+        } else {
+            std::cout << "ZenDrop File Manager Context-Menu Integrations (\"Share with ZenDrop\"):\n";
+            for (const auto& st : list) {
+                std::cout << "  - " << st.id.leftJustified(13).toStdString()
+                          << " [" << (st.actionInstalled ? "ENABLED " : "disabled") << "] "
+                          << (st.binaryPresent
+                              ? ("detected (" + (st.binaryVersion.isEmpty() ? st.binaryName : st.binaryVersion).toStdString() + ")")
+                              : "not found on PATH")
+                          << " -> " << st.targetPath.toStdString() << "\n";
+            }
         }
         return 0;
     }
@@ -249,19 +354,19 @@ int CliHandler::run(int argc, char* argv[]) {
     // HISTORY (with --clear, --filter, --search, --json)
     // -------------------------------------------------------------------------
     if (cmd == QLatin1String("history")) {
-        if (args.contains(QStringLiteral("--clear"))) {
+        if (optArgs.contains(QStringLiteral("--clear"))) {
             cfg.clearHistory();
             std::cout << (jsonMode ? "{\"ok\":true,\"cleared\":true}\n" : "Transfer history cleared.\n");
             return 0;
         }
         QString filterTag = QStringLiteral("all");
         QString searchQuery;
-        const int fi = args.indexOf(QStringLiteral("--filter"));
-        if (fi > 0 && fi + 1 < args.size())
-            filterTag = args[fi + 1].trimmed().toLower();
-        const int si = args.indexOf(QStringLiteral("--search"));
-        if (si > 0 && si + 1 < args.size())
-            searchQuery = args[si + 1].trimmed().toLower();
+        const int fi = optArgs.indexOf(QStringLiteral("--filter"));
+        if (fi > 0 && fi + 1 < optArgs.size())
+            filterTag = optArgs[fi + 1].trimmed().toLower();
+        const int si = optArgs.indexOf(QStringLiteral("--search"));
+        if (si > 0 && si + 1 < optArgs.size())
+            searchQuery = optArgs[si + 1].trimmed().toLower();
 
         const auto rawList = cfg.listHistory(200);
         QList<HistoryEntry> list;
@@ -622,19 +727,20 @@ int CliHandler::run(int argc, char* argv[]) {
     // REMOTE (Magic Wormhole headless send & receive)
     // -------------------------------------------------------------------------
     if (cmd == QLatin1String("remote")) {
-        const QString sub = args.size() >= 3 ? args[2] : QString();
+        const QString sub = optArgs.size() >= 3 ? optArgs[2] : QString();
         QString mailboxOverride, relayOverride;
-        const int mbi = args.indexOf(QStringLiteral("--mailbox"));
-        if (mbi > 0 && mbi + 1 < args.size())
-            mailboxOverride = args[mbi + 1];
-        const int rli = args.indexOf(QStringLiteral("--relay"));
-        if (rli > 0 && rli + 1 < args.size())
-            relayOverride = args[rli + 1];
+        const int mbi = optArgs.indexOf(QStringLiteral("--mailbox"));
+        if (mbi > 0 && mbi + 1 < optArgs.size())
+            mailboxOverride = optArgs[mbi + 1];
+        const int rli = optArgs.indexOf(QStringLiteral("--relay"));
+        if (rli > 0 && rli + 1 < optArgs.size())
+            relayOverride = optArgs[rli + 1];
         if (!mailboxOverride.isEmpty() || !relayOverride.isEmpty()) {
+            // Apply strictly as transient session overrides — never persist temporary CLI flags into settings.json!
             AppSettings s = cfg.settings();
             if (!mailboxOverride.isEmpty()) s.remoteMailboxUrl = mailboxOverride;
             if (!relayOverride.isEmpty()) s.remoteTransitRelay = relayOverride;
-            cfg.saveSettings(s);
+            cfg.setTransientSettings(s);
         }
 
         if (sub == QLatin1String("send")) {
@@ -761,10 +867,10 @@ int CliHandler::run(int argc, char* argv[]) {
         if (sub == QLatin1String("receive")) {
             QString code;
             QString conflictPolicy = cfg.settings().conflictPolicy;
-            const bool autoYes = args.contains(QStringLiteral("--yes"));
-            const int ci = args.indexOf(QStringLiteral("--conflict"));
-            if (ci > 0 && ci + 1 < args.size())
-                conflictPolicy = args[ci + 1].trimmed().toLower();
+            const bool autoYes = optArgs.contains(QStringLiteral("--yes"));
+            const int ci = optArgs.indexOf(QStringLiteral("--conflict"));
+            if (ci > 0 && ci + 1 < optArgs.size())
+                conflictPolicy = optArgs[ci + 1].trimmed().toLower();
             for (int i = 3; i < args.size(); ++i) {
                 if ((args[i] == QLatin1String("--conflict") || args[i] == QLatin1String("--mailbox") || args[i] == QLatin1String("--relay")) && i + 1 < args.size()) {
                     ++i;

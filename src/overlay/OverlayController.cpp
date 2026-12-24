@@ -3,11 +3,13 @@
 #include "X11OverlayAdapter.h"
 
 #include <QCursor>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QQmlComponent>
 #include <QScreen>
 #include <QStyleHints>
 #include <QTimer>
+#include <QtEndian>
 #include <algorithm>
 #include <cmath>
 #include <malloc.h>
@@ -63,16 +65,21 @@ bool OverlayController::checkGateAllowsOverlay(bool isIncomingRequest, QString* 
         if (reasonOut) *reasonOut = QStringLiteral("Session locked — overlay suppressed for privacy");
         return false;
     }
-    if (cfg.respectDnd && EnvironmentDetector::isDoNotDisturbActive(m_env.desktopEnvironment, m_env.caelestiaDetected)) {
+    if (cfg.respectDnd && EnvironmentDetector::isDoNotDisturbActive(m_env.desktopId, m_env.caelestiaDetected)) {
         if (reasonOut) *reasonOut = QStringLiteral("Do Not Disturb active");
         return false;
     }
-    if (cfg.respectFullscreen && EnvironmentDetector::isFullscreenActive(m_env.displayServer, m_env.desktopEnvironment)) {
+    if (cfg.respectFullscreen && EnvironmentDetector::isFullscreenActive(m_env.displayServer, m_env.desktopId)) {
         if (reasonOut) *reasonOut = QStringLiteral("Fullscreen application active");
         return false;
     }
     if (isIncomingRequest && m_hasShownOnce && m_rateClock.elapsed() < 2500) {
         if (reasonOut) *reasonOut = QStringLiteral("Incoming overlay rate-limited");
+        return false;
+    }
+    if (m_env.visualTier == QLatin1String("TIER_C") || m_env.visualTier == QLatin1String("HEADLESS") ||
+        (m_env.displayServer == QLatin1String("x11") && !X11OverlayAdapter::isComposited())) {
+        if (reasonOut) *reasonOut = QStringLiteral("Tier C universal notification & dialog fallback");
         return false;
     }
     return true;
@@ -90,40 +97,86 @@ QList<QScreen*> OverlayController::targetScreens() const {
 
 void OverlayController::startWindowChangeSafetyWatch() {
     stopWindowChangeSafetyWatch();
-    const QString sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
-    if (sig.isEmpty())
-        return;
-    QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR");
-    if (xdg.isEmpty())
-        xdg = QStringLiteral("/run/user/%1").arg(::getuid());
-    const QString sockPath = QStringLiteral("%1/hypr/%2/.socket2.sock").arg(xdg, sig);
 
-    m_hyprEventBuf.clear();
-    m_hyprEventSocket = new QLocalSocket(this);
-    connect(m_hyprEventSocket, &QLocalSocket::readyRead, this, [this]() {
-        if (!m_hyprEventSocket || m_waveWindows.isEmpty())
-            return;
-        m_hyprEventBuf.append(m_hyprEventSocket->readAll());
-        while (true) {
-            const int nl = m_hyprEventBuf.indexOf('\n');
-            if (nl < 0)
-                break;
-            const QByteArray line = m_hyprEventBuf.left(nl).trimmed();
-            m_hyprEventBuf.remove(0, nl + 1);
-            if (line.startsWith("workspace>>") ||
-                line.startsWith("openwindow>>") ||
-                line.startsWith("closewindow>>") ||
-                line.startsWith("movewindow>>") ||
-                line.startsWith("fullscreen>>") ||
-                line.startsWith("monitoradded>>") ||
-                line.startsWith("monitorremoved>>")) {
-                // Underlying desktop layout changed during frozen snapshot -> immediately dismiss frozen wave!
-                destroyWaveWindowsNow();
+    // 1. Hyprland IPC event stream (.socket2.sock)
+    const QString sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    if (!sig.isEmpty()) {
+        QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR");
+        const QString fallbackXdg = QStringLiteral("/run/user/%1").arg(::getuid());
+        if (xdg.isEmpty())
+            xdg = fallbackXdg;
+        QString sockPath = QStringLiteral("%1/hypr/%2/.socket2.sock").arg(xdg, sig);
+        if (!QFileInfo::exists(sockPath) && xdg != fallbackXdg)
+            sockPath = QStringLiteral("%1/hypr/%2/.socket2.sock").arg(fallbackXdg, sig);
+
+        m_hyprEventBuf.clear();
+        m_hyprEventSocket = new QLocalSocket(this);
+        connect(m_hyprEventSocket, &QLocalSocket::readyRead, this, [this]() {
+            if (!m_hyprEventSocket || m_waveWindows.isEmpty())
                 return;
+            m_hyprEventBuf.append(m_hyprEventSocket->readAll());
+            while (true) {
+                const int nl = m_hyprEventBuf.indexOf('\n');
+                if (nl < 0)
+                    break;
+                const QByteArray line = m_hyprEventBuf.left(nl).trimmed();
+                m_hyprEventBuf.remove(0, nl + 1);
+                if (line.startsWith("workspace>>") ||
+                    line.startsWith("openwindow>>") ||
+                    line.startsWith("closewindow>>") ||
+                    line.startsWith("movewindow>>") ||
+                    line.startsWith("fullscreen>>") ||
+                    line.startsWith("monitoradded>>") ||
+                    line.startsWith("monitorremoved>>")) {
+                    destroyWaveWindowsNow();
+                    return;
+                }
             }
-        }
-    });
-    m_hyprEventSocket->connectToServer(sockPath, QIODevice::ReadOnly);
+        });
+        m_hyprEventSocket->connectToServer(sockPath, QIODevice::ReadOnly);
+        return;
+    }
+
+    // 2. Sway / i3-ipc event stream (SWAYSOCK SUBSCRIBE ["workspace","window","output"])
+    const QString swaySock = qEnvironmentVariable("SWAYSOCK");
+    if (!swaySock.isEmpty() && QFileInfo::exists(swaySock)) {
+        m_hyprEventBuf.clear();
+        m_hyprEventSocket = new QLocalSocket(this);
+        connect(m_hyprEventSocket, &QLocalSocket::connected, this, [this]() {
+            if (!m_hyprEventSocket)
+                return;
+            const QByteArray subPayload("[\"workspace\",\"window\",\"output\"]");
+            QByteArray hdr("i3-ipc", 6);
+            quint32 lenLe = qToLittleEndian<quint32>(static_cast<quint32>(subPayload.size()));
+            quint32 typeLe = qToLittleEndian<quint32>(2); // IPC_SUBSCRIBE = 2
+            hdr.append(reinterpret_cast<const char*>(&lenLe), 4);
+            hdr.append(reinterpret_cast<const char*>(&typeLe), 4);
+            m_hyprEventSocket->write(hdr + subPayload);
+            m_hyprEventSocket->flush();
+        });
+        connect(m_hyprEventSocket, &QLocalSocket::readyRead, this, [this]() {
+            if (!m_hyprEventSocket || m_waveWindows.isEmpty())
+                return;
+            m_hyprEventBuf.append(m_hyprEventSocket->readAll());
+            while (m_hyprEventBuf.size() >= 14) {
+                if (!m_hyprEventBuf.startsWith("i3-ipc")) {
+                    m_hyprEventBuf.clear();
+                    return;
+                }
+                const quint32 pLen = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(m_hyprEventBuf.constData() + 6));
+                const quint32 mType = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(m_hyprEventBuf.constData() + 10));
+                if (static_cast<quint32>(m_hyprEventBuf.size()) < 14U + pLen)
+                    break;
+                m_hyprEventBuf.remove(0, static_cast<qsizetype>(14U + pLen));
+                if ((mType & 0x80000000U) != 0) {
+                    // High bit set => asynchronous workspace/window/output event; dismiss frozen wave!
+                    destroyWaveWindowsNow();
+                    return;
+                }
+            }
+        });
+        m_hyprEventSocket->connectToServer(swaySock);
+    }
 }
 
 void OverlayController::stopWindowChangeSafetyWatch() {
@@ -154,7 +207,6 @@ bool OverlayController::showIncomingRequest(const QString& sessionId,
         m_lastMetrics.suppressed = true;
         m_lastMetrics.suppressReason = suppress;
         m_lastMetrics.blurMode = QStringLiteral("none");
-        emit fallbackNoticeNeeded(QStringLiteral("ZenDrop request from ") + senderName, description);
         return false;
     }
     m_rateClock.start();
@@ -438,30 +490,39 @@ bool OverlayController::enqueueOrLaunchWave(const QueuedWaveSpec& spec) {
 bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     destroyAllWindowsNow();
     if (!m_engine) {
-        emit fallbackNoticeNeeded(spec.title, spec.subtitle);
         return false;
     }
 
     const AppSettings cfg = m_config->settings();
     const bool useCaelestia = m_caelestia && m_caelestia->available() &&
-                              (cfg.themeMode == QLatin1String("caelestia") || cfg.themeMode == QLatin1String("system"));
-    const bool sysDark = QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Light;
+                              (cfg.themeMode == QLatin1String("caelestia") ||
+                               cfg.themeMode == QLatin1String("adaptive") ||
+                               cfg.themeMode == QLatin1String("wallpaper") ||
+                               (cfg.themeMode == QLatin1String("system") &&
+                                (m_caelestia->caelestiaPresent() ||
+                                 m_caelestia->source() == QLatin1String("xdg-portal") ||
+                                 m_caelestia->source() == QLatin1String("kdeglobals"))));
+    const bool sysDark = m_caelestia ? m_caelestia->isDark()
+                                     : (QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Light);
     const bool isDark = useCaelestia ? m_caelestia->isDark()
                                      : (cfg.themeMode == QLatin1String("light") ? false
                                         : (cfg.themeMode == QLatin1String("dark") ? true : sysDark));
 
-    const QColor primaryCol = useCaelestia ? m_caelestia->primary() : QColor(cfg.accentColor);
+    const QColor cardBg = (useCaelestia && m_caelestia->caelestiaPresent())
+        ? m_caelestia->surfaceContainer()
+        : (isDark ? QColor(QStringLiteral("#101923")) : QColor(QStringLiteral("#ffffff")));
+    const QColor primaryCol = useCaelestia
+        ? m_caelestia->primary()
+        : CaelestiaThemeAdapter::ensureReadableAccent(QColor(cfg.accentColor), cardBg);
     const QColor secondaryCol = useCaelestia ? m_caelestia->tertiary()
                                              : (isDark ? primaryCol.lighter(132) : primaryCol.darker(118));
-    const QColor cardBg = useCaelestia ? m_caelestia->surfaceContainer()
-                                       : (isDark ? QColor(QStringLiteral("#101923")) : QColor(QStringLiteral("#ffffff")));
-    const QColor cardText = useCaelestia ? m_caelestia->onSurface()
-                                         : (isDark ? QColor(QStringLiteral("#eef5fa")) : QColor(QStringLiteral("#0d1824")));
+    const QColor cardText = (useCaelestia && m_caelestia->caelestiaPresent())
+        ? m_caelestia->onSurface()
+        : (isDark ? QColor(QStringLiteral("#eef5fa")) : QColor(QStringLiteral("#0d1824")));
 
     QQmlComponent waveComp(m_engine, QUrl(QStringLiteral("qrc:/qml/FluidOverlay.qml")));
     QQmlComponent cardComp(m_engine, QUrl(QStringLiteral("qrc:/qml/OverlayCard.qml")));
     if (waveComp.status() != QQmlComponent::Ready || cardComp.status() != QQmlComponent::Ready) {
-        emit fallbackNoticeNeeded(spec.title, spec.subtitle);
         return false;
     }
 
@@ -481,18 +542,26 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
 
     const double totalWaveMs = (spec.mode == 2) ? std::round(basePresetMs * 0.78) : basePresetMs;
     const double totalWaveSec = totalWaveMs / 1000.0;
-    const double cardRevealDelayMs = (cfg.reducedMotion || spec.cardOnly) ? 0.0 : (totalWaveMs * 0.80);
+
+    // Tier A requires BOTH overlay surface capability AND verified lock-safe desktop snapshot capability.
+    // Where full-desktop refraction is unavailable (e.g. KDE Wayland / COSMIC Wayland without zwlr_screencopy_manager_v1,
+    // or indeterminate lock state), drop cleanly to Tier B (floating top-center glass panel only, 0 fake fullscreen wave!).
+    const bool lockAllowsSnapshot = EnvironmentDetector::isSnapshotAllowedByLockPolicy();
+    const bool tierASupported = lockAllowsSnapshot &&
+        ((m_env.displayServer == QLatin1String("wayland") && WaylandOverlayAdapter::isAvailable() && m_env.waylandScreencopyAvailable) ||
+         (m_env.displayServer == QLatin1String("x11") && X11OverlayAdapter::isComposited()));
+
+    const bool wantWave = !spec.cardOnly && !cfg.reducedMotion && tierASupported &&
+                          (spec.freezeAtMs < 0 || spec.freezeAtMs < static_cast<int>(totalWaveMs));
 
     QString adapterName = QStringLiteral("fallback");
-    QString blurMode = QStringLiteral("meniscus-fallback");
+    QString blurMode = QStringLiteral("tier-b-floating-glass");
     m_activeMode = spec.mode;
     m_activePresetName = presetName;
     m_activeCaptureMs = 0.0;
     m_activeFirstFrameMs = 0.0;
     m_firstFrameRecorded = false;
     m_activeRefreshHz = screens.first()->refreshRate() > 10.0 ? screens.first()->refreshRate() : 60.0;
-    const bool spawnWave = !spec.cardOnly && !cfg.reducedMotion && (spec.freezeAtMs < 0 || spec.freezeAtMs < static_cast<int>(totalWaveMs));
-    m_wavePhaseActive = spawnWave && (spec.freezeAtMs < 0);
     m_recordedWaveMs = 0.0;
     m_frameTimes.clear();
     m_cpuSyncTimes.clear();
@@ -503,7 +572,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     m_totalClock.start();
     const bool profileRhi = qEnvironmentVariableIntValue("ZENDROP_PROFILE_RHI") == 1;
 
-    if (spawnWave)
+    if (wantWave)
         ++m_snapshotEpoch;
 
     const QList<QScreen*> allScreens = QGuiApplication::screens();
@@ -513,7 +582,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
         QScreen* scr = screens[i];
         const bool isPrimary = (i == 0);
 
-        if (spawnWave) {
+        if (wantWave) {
             // Event-scoped single-frame desktop snapshot BEFORE mapping the overlay surface!
             // Hardware cursor is excluded (overlay_cursor = 0), zero subprocesses, zero disk writes.
             const int outputIdx = qMax(0, allScreens.indexOf(scr));
@@ -529,6 +598,11 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
                     m_activeCaptureMs = snap.captureMs;
             }
 
+            // Section 4 Honesty Rule: If desktop snapshot capture failed or was denied by compositor permissions,
+            // do NOT spawn a zero-snapshot synthetic wave masquerading as refraction — drop gracefully to Tier B floating panel!
+            if (!snap.ok)
+                continue;
+
             auto* waveWin = qobject_cast<QQuickWindow*>(waveComp.create());
             if (!waveWin) continue;
 
@@ -539,29 +613,19 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
                 configured = WaylandOverlayAdapter::configureFullDisplayWaveSurface(waveWin, scr, interceptForSafety);
                 if (configured) {
                     adapterName = QStringLiteral("wayland-layer-shell");
-                    blurMode = snap.ok
-                        ? QStringLiteral("wayland-zwlr-screencopy-v1-refraction")
-                        : QStringLiteral("meniscus-fallback");
+                    blurMode = QStringLiteral("wayland-zwlr-screencopy-v1-refraction");
                 }
             } else if (m_env.displayServer == QLatin1String("x11") && X11OverlayAdapter::isComposited()) {
                 configured = X11OverlayAdapter::configureFullDisplayWaveWindow(waveWin, scr, interceptForSafety);
                 if (configured) {
                     adapterName = QStringLiteral("x11-composited");
-                    blurMode = snap.ok
-                        ? QStringLiteral("x11-root-grab-refraction")
-                        : QStringLiteral("meniscus-fallback");
+                    blurMode = QStringLiteral("x11-root-grab-refraction");
                 }
             }
 
             if (!configured) {
                 waveWin->deleteLater();
-                if (m_snapshotProvider) m_snapshotProvider->clearAndWipeAll();
-                emit fallbackNoticeNeeded(spec.title, spec.subtitle);
-                m_lastMetrics = OverlayMetrics{};
-                m_lastMetrics.adapterUsed = QStringLiteral("notification-fallback");
-                m_lastMetrics.blurMode = QStringLiteral("none");
-                emit overlayFinished(m_lastMetrics);
-                return false;
+                continue;
             }
 
             connect(scr, &QScreen::geometryChanged, waveWin, [this](const QRect&) {
@@ -618,6 +682,10 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
         }
     }
 
+    const bool spawnWave = !m_waveWindows.isEmpty();
+    m_wavePhaseActive = spawnWave && (spec.freezeAtMs < 0);
+    const double cardRevealDelayMs = (!spawnWave || cfg.reducedMotion || spec.cardOnly) ? 0.0 : (totalWaveMs * 0.80);
+
     if (anyFrozenSnapshot && spec.freezeAtMs < 0)
         startWindowChangeSafetyWatch();
 
@@ -627,7 +695,7 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     if (m_cardWindow) {
         m_cardWindow->setProperty("waveMode", spec.mode);
         m_cardWindow->setProperty("stateKind", spec.stateKind);
-        m_cardWindow->setProperty("cardOnly", spec.cardOnly);
+        m_cardWindow->setProperty("cardOnly", spec.cardOnly || !spawnWave);
         m_cardWindow->setProperty("sessionId", spec.sessionId);
         m_cardWindow->setProperty("headline", spec.title);
         m_cardWindow->setProperty("detailText", spec.subtitle);
@@ -678,7 +746,6 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
             m_cardWindow->deleteLater();
             m_cardWindow = nullptr;
             destroyWaveWindowsNow();
-            emit fallbackNoticeNeeded(spec.title, spec.subtitle);
             m_lastMetrics = OverlayMetrics{};
             m_lastMetrics.adapterUsed = QStringLiteral("notification-fallback");
             m_lastMetrics.blurMode = QStringLiteral("none");

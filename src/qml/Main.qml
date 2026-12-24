@@ -1,14 +1,15 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 ApplicationWindow {
     id: win
     visible: typeof StartHidden !== "undefined" ? !StartHidden : true
-    width: 980
-    height: 660
-    minimumWidth: 760
-    minimumHeight: 520
+    width: Math.min(980, Math.max(600, (Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth : 1280) - 24))
+    height: Math.min(660, Math.max(340, (Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 720) - 24))
+    minimumWidth: 560
+    minimumHeight: 340
     title: "ZenDrop"
     color: theme.bg
 
@@ -17,6 +18,7 @@ ApplicationWindow {
     property string selectedConflictPolicy: App.settings.conflictPolicy || "keep_both"
     property bool confirmReplaceOverwrite: false
     readonly property bool zendropOn: App.settings.zendropEnabled !== false
+    readonly property bool compactRail: win.width < 780 || win.height < 480
     property bool shuttingDown: false
 
     Component.onDestruction: shuttingDown = true
@@ -45,13 +47,15 @@ ApplicationWindow {
         }
     }
 
-    // Accessible keyboard navigation shortcuts (Ctrl+1..5, Ctrl+R refresh, Escape dismiss)
+    // Accessible keyboard navigation shortcuts (Ctrl+1..6, Ctrl+R refresh, Ctrl+Q quit, Escape dismiss)
     Shortcut { sequence: "Ctrl+1"; onActivated: win.currentTab = 0 }
     Shortcut { sequence: "Ctrl+2"; onActivated: win.currentTab = 1 }
     Shortcut { sequence: "Ctrl+3"; onActivated: win.currentTab = 2 }
     Shortcut { sequence: "Ctrl+4"; onActivated: win.currentTab = 3 }
     Shortcut { sequence: "Ctrl+5"; onActivated: win.currentTab = 4 }
+    Shortcut { sequence: "Ctrl+6"; onActivated: win.currentTab = 5 }
     Shortcut { sequence: "Ctrl+R"; onActivated: App.refreshDiscovery() }
+    Shortcut { sequence: "Ctrl+Q"; onActivated: App.quitZenDrop() }
     Shortcut { sequence: "Escape"; onActivated: App.dismissActiveOverlay() }
 
     // First-launch onboarding gate (loaded lazily only prior to onboarding completion)
@@ -70,32 +74,34 @@ ApplicationWindow {
         spacing: 0
         visible: App.onboardingCompleted
 
-        // Left navigation rail
+        // Left navigation rail (automatically compacts to 70px icon-only rail on small/200%-scaled viewports)
         Rectangle {
-            Layout.preferredWidth: 222
+            Layout.preferredWidth: win.compactRail ? 70 : 222
             Layout.fillHeight: true
             color: theme.sidebarBg
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 14
-                spacing: 6
+                anchors.margins: win.compactRail ? 10 : 14
+                spacing: win.compactRail ? 4 : 6
 
-                // Brand lockup with new original Meniscus Drop logo
+                // Brand lockup with Negative-Space Z logo
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.bottomMargin: 12
+                    Layout.bottomMargin: win.compactRail ? 6 : 12
                     spacing: 11
 
                     Image {
-                        width: 36
-                        height: 36
+                        Layout.alignment: win.compactRail ? Qt.AlignHCenter : Qt.AlignVCenter
+                        width: win.compactRail ? 32 : 36
+                        height: win.compactRail ? 32 : 36
                         source: theme.appLogoSource
                         sourceSize: Qt.size(72, 72)
                         smooth: true
                     }
 
                     ColumnLayout {
+                        visible: !win.compactRail
                         spacing: 0
                         Text {
                             text: "ZenDrop"
@@ -126,8 +132,12 @@ ApplicationWindow {
                         required property var modelData
                         readonly property bool active: win.currentTab === modelData.idx
                         Layout.fillWidth: true
-                        implicitHeight: 38
+                        implicitHeight: win.compactRail ? 34 : 38
                         focusPolicy: Qt.TabFocus
+                        Accessible.role: Accessible.Button
+                        Accessible.name: navBtn.modelData.label + (navBtn.modelData.badge.length > 0 ? (" (" + navBtn.modelData.badge + ")") : "")
+                        ToolTip.visible: win.compactRail && hovered
+                        ToolTip.text: navBtn.modelData.label
                         onClicked: win.currentTab = modelData.idx
 
                         background: Rectangle {
@@ -138,22 +148,26 @@ ApplicationWindow {
                         }
 
                         contentItem: RowLayout {
-                            spacing: 10
-                            Item { width: 2 }
+                            spacing: win.compactRail ? 0 : 10
+                            Item { visible: !win.compactRail; width: 2 }
                             Text {
+                                Layout.fillWidth: win.compactRail
+                                horizontalAlignment: win.compactRail ? Text.AlignHCenter : Text.AlignLeft
                                 text: navBtn.modelData.glyph
                                 font.pixelSize: 14
                                 color: navBtn.active ? theme.accent : theme.textSecondary
                             }
                             Text {
+                                visible: !win.compactRail
                                 text: navBtn.modelData.label
                                 font.pixelSize: 13
                                 font.weight: navBtn.active ? Font.DemiBold : Font.Normal
                                 color: navBtn.active ? theme.textPrimary : theme.textSecondary
+                                elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
                             Rectangle {
-                                visible: navBtn.modelData.badge.length > 0
+                                visible: !win.compactRail && navBtn.modelData.badge.length > 0
                                 radius: 99
                                 color: navBtn.active ? theme.accent : theme.surfaceElevated
                                 implicitWidth: Math.max(20, badgeLbl.implicitWidth + 10)
@@ -167,17 +181,17 @@ ApplicationWindow {
                                     color: navBtn.active ? theme.onAccent : theme.textSecondary
                                 }
                             }
-                            Item { width: 2 }
+                            Item { visible: !win.compactRail; width: 2 }
                         }
                     }
                 }
 
                 Item { Layout.fillHeight: true }
 
-                // Compact local node status card with direct ZenDrop On / Off master switch
+                // Compact local node status card with direct ZenDrop On / Off master switch + trayless parity controls
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 74
+                    implicitHeight: win.compactRail ? 62 : 98
                     radius: theme.radiusMd
                     color: theme.surface
                     border.width: 1
@@ -185,13 +199,14 @@ ApplicationWindow {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 10
+                        anchors.margins: win.compactRail ? 6 : 10
                         spacing: 3
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
                             Rectangle {
+                                visible: !win.compactRail
                                 width: 8
                                 height: 8
                                 radius: 4
@@ -202,6 +217,7 @@ ApplicationWindow {
                                           : (App.settings.discoverable ? theme.accent : theme.textSecondary))
                             }
                             Text {
+                                visible: !win.compactRail
                                 text: App.settings.deviceName || "Linux Device"
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
@@ -210,12 +226,15 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                             }
                             ZenSwitch {
+                                Layout.alignment: win.compactRail ? Qt.AlignHCenter : Qt.AlignVCenter
                                 theme: theme
+                                accessibleLabel: "ZenDrop network master toggle"
                                 checked: win.zendropOn
                                 onToggled: function(v) { App.setSetting("zendropEnabled", v) }
                             }
                         }
                         Text {
+                            visible: !win.compactRail
                             text: !win.zendropOn
                                   ? "ZenDrop Off · Network halted"
                                   : ((App.localAddress || "Local LAN") + ":" + App.listenPort)
@@ -225,14 +244,30 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
-                        Text {
-                            text: !win.zendropOn
-                                  ? "Turn on to share nearby"
-                                  : ((App.settings.discoverable && App.settings.allowIncomingRequests !== false)
-                                     ? "Visible on LAN · TLS 1.3"
-                                     : "Hidden · TLS 1.3 mTLS")
-                            font.pixelSize: 10
-                            color: theme.textMuted
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Button {
+                                visible: !win.compactRail
+                                Layout.fillWidth: true
+                                implicitHeight: 22
+                                text: "Downloads"
+                                Accessible.name: "Open received folder"
+                                onClicked: App.openReceivedFolder()
+                                background: Rectangle { radius: 6; color: parent.hovered ? theme.surfaceElevated : "transparent"; border.width: 1; border.color: theme.borderSubtle }
+                                contentItem: Text { text: parent.text; font.pixelSize: 10; color: theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+                            }
+                            Button {
+                                Layout.fillWidth: true
+                                implicitHeight: 22
+                                text: win.compactRail ? "⏻" : "Quit"
+                                Accessible.name: "Quit ZenDrop completely"
+                                ToolTip.visible: win.compactRail && hovered
+                                ToolTip.text: "Quit ZenDrop"
+                                onClicked: App.quitZenDrop()
+                                background: Rectangle { radius: 6; color: parent.hovered ? theme.dangerSoft : "transparent"; border.width: 1; border.color: parent.hovered ? theme.danger : theme.borderSubtle }
+                                contentItem: Text { text: parent.text; font.pixelSize: 10; font.weight: Font.Medium; color: parent.hovered ? theme.danger : theme.textSecondary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            }
                         }
                     }
                 }
@@ -368,16 +403,27 @@ ApplicationWindow {
         }
     }
 
-    // In-window incoming connection request dialog (used when animations are Off, reducedMotion is On, or DND/fullscreen suppressed overlay)
+    // Tier C / Fallback Accessible Incoming Connection Request Dialog
+    // Shown automatically whenever external floating overlay is unavailable or suppressed (Tier C, animations Off, reducedMotion On, fullscreen, or DND)
     Popup {
         id: inAppRequestPopup
-        visible: Boolean(App.pendingRequest.sessionId) && (!App.settings.animationsEnabled || App.settings.reducedMotion)
+        visible: Boolean(App.pendingRequest.sessionId) && Boolean(App.pendingRequest.showInAppDialog)
         anchors.centerIn: parent
-        width: 432
+        width: Math.min(432, win.width - 28)
         modal: true
+        focus: true
         closePolicy: Popup.NoAutoClose
-        padding: 22
+        padding: 20
         property bool trustCheck: false
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: theme.reducedMotion ? 1 : 180; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: theme.reducedMotion ? 1.0 : 0.97; to: 1.0; duration: theme.reducedMotion ? 1 : 180; easing.type: Easing.OutCubic }
+            }
+        }
+        exit: Transition {
+            NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: theme.reducedMotion ? 1 : 130; easing.type: Easing.InQuad }
+        }
         background: Rectangle {
             radius: theme.radiusLg
             color: theme.surface
@@ -440,8 +486,8 @@ ApplicationWindow {
                         delegate: Text {
                             required property string modelData
                             text: modelData
-                            font.family: "monospace"
-                            font.pixelSize: 11
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
                             color: theme.textPrimary
                             elide: Text.ElideMiddle
                             Layout.fillWidth: true
@@ -505,19 +551,23 @@ ApplicationWindow {
                 spacing: 10
                 Button {
                     Layout.fillWidth: true
-                    implicitHeight: 36
+                    implicitHeight: 38
                     text: "Decline"
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Decline incoming transfer request"
                     onClicked: App.declineIncomingRequest(App.pendingRequest.sessionId)
-                    background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
-                    contentItem: Text { text: parent.text; font.pixelSize: 13; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: parent.activeFocus ? theme.accent : theme.border }
+                    contentItem: Text { text: parent.text; font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
                 Button {
                     Layout.fillWidth: true
-                    implicitHeight: 36
+                    implicitHeight: 38
                     text: "Accept"
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Accept incoming transfer request"
                     onClicked: App.acceptIncomingRequest(App.pendingRequest.sessionId, inAppRequestPopup.trustCheck || Boolean(App.pendingRequest.trusted))
-                    background: Rectangle { radius: theme.radiusSm; color: theme.accent }
-                    contentItem: Text { text: parent.text; font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.onAccent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: theme.radiusSm; color: theme.accent; border.width: parent.activeFocus ? 1.5 : 0; border.color: theme.textPrimary }
+                    contentItem: Text { text: parent.text; font.pixelSize: 13; font.weight: Font.Bold; color: theme.onAccent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
             }
         }
@@ -528,10 +578,11 @@ ApplicationWindow {
         id: transferConsentPopup
         visible: Boolean(App.pendingTransferOffer.transferId)
         anchors.centerIn: parent
-        width: 452
+        width: Math.min(452, win.width - 28)
         modal: true
+        focus: true
         closePolicy: Popup.NoAutoClose
-        padding: 22
+        padding: 20
         background: Rectangle {
             radius: theme.radiusLg
             color: theme.surface

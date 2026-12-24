@@ -7,6 +7,7 @@
 #include "../core/SingleInstance.h"
 #include "../core/TransferEngine.h"
 #include "../core/WormholeEngine.h"
+#include "../desktop/FileManagerAdapter.h"
 #include "../overlay/CaelestiaThemeAdapter.h"
 #include "../overlay/IOverlayHost.h"
 
@@ -50,6 +51,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString bannerMessage READ bannerMessage NOTIFY bannerChanged)
     Q_PROPERTY(bool bannerIsError READ bannerIsError NOTIFY bannerChanged)
     Q_PROPERTY(bool thunarInstalled READ thunarInstalled NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantList fileManagers READ fileManagersList NOTIFY settingsChanged)
+    Q_PROPERTY(bool trayAvailable READ trayAvailable NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap remoteState READ remoteStateMap NOTIFY remoteChanged)
     Q_PROPERTY(bool remoteBackendLoaded READ remoteBackendLoaded NOTIFY remoteChanged)
     Q_PROPERTY(QObject* caelestiaTheme READ caelestiaTheme CONSTANT)
@@ -88,6 +91,8 @@ public:
     QString bannerMessage() const { return m_bannerMessage; }
     bool bannerIsError() const { return m_bannerIsError; }
     bool thunarInstalled() const;
+    QVariantList fileManagersList() const;
+    bool trayAvailable() const { return m_sniTray != nullptr || m_legacyTrayActive || m_env.trayAvailable; }
     QVariantMap remoteStateMap() const;
     bool remoteBackendLoaded() const { return m_wormhole != nullptr; }
     QObject* caelestiaTheme() const { return m_caelestia; }
@@ -157,6 +162,10 @@ public:
     Q_INVOKABLE void dismissActiveOverlay();
     Q_INVOKABLE bool installThunarIntegration();
     Q_INVOKABLE bool uninstallThunarIntegration();
+    Q_INVOKABLE bool installFileManagerIntegration(const QString& fmId);
+    Q_INVOKABLE bool uninstallFileManagerIntegration(const QString& fmId);
+    Q_INVOKABLE int installDetectedFileManagers();
+    Q_INVOKABLE void quitZenDrop() { quitApplication(); }
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
     Q_INVOKABLE void showMainWindow();
     Q_INVOKABLE bool requestCloseMainWindowToBackground();
@@ -169,6 +178,7 @@ public:
     Q_INVOKABLE void resetRemoteState();
 
     void sendDesktopNotification(const QString& title, const QString& body);
+    void sendInteractiveRequestNotification(const QString& sessionId, const QString& title, const QString& body);
 
 signals:
     void networkChanged();
@@ -189,6 +199,7 @@ signals:
 
 private slots:
     void onPrepareForSleep(bool sleeping);
+    void onNotificationActionInvoked(uint notifId, const QString& actionKey);
 
 private:
     WormholeEngine* ensureWormholeEngine();
@@ -218,6 +229,7 @@ private:
     PeerSessionInfo m_pendingRequest;
     bool m_hasPendingRequest = false;
     bool m_pendingRequestIsRemote = false;
+    bool m_pendingRequestOverlayShown = false;
 
     std::unique_ptr<WormholeEngine> m_wormhole;
     QTimer m_remoteCountdownTimer;
@@ -234,6 +246,7 @@ private:
     QStringList m_selectedRecipientIds;
     QHash<QString, QStringList> m_multiSendSessionPaths;
     QHash<QString, bool> m_multiSendSessionIsText;
+    QHash<uint, QString> m_activeNotifSessions;
 
     QString m_bannerMessage;
     bool m_bannerIsError = false;

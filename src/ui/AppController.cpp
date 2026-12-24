@@ -6,6 +6,8 @@
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusPendingCallWatcher>
+#include <QDBusReply>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -86,6 +88,15 @@ AppController::AppController(Identity* identity,
         this,
         SLOT(onPrepareForSleep(bool)));
 
+    // Subscribe to interactive freedesktop notification action buttons (Tier C Accept / Decline)
+    QDBusConnection::sessionBus().connect(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("ActionInvoked"),
+        this,
+        SLOT(onNotificationActionInvoked(uint,QString)));
+
     connect(m_engine, &TransferEngine::incomingConnectionRequest, this, [this](const PeerSessionInfo& s) {
         TrustedPeer pinnedPeer;
         if (s.trusted && !m_config->settings().requireRequestConfirm &&
@@ -97,10 +108,12 @@ AppController::AppController(Identity* identity,
         m_pendingRequest = s;
         m_hasPendingRequest = true;
         m_pendingRequestIsRemote = false;
-        emit pendingRequestChanged();
+        m_pendingRequestOverlayShown = false;
 
-        // Ensure QML overlay engine is initialized if started in lightweight --background tray mode
-        if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader) {
+        // Only load in-process QML overlay engine automatically if external overlays are actually supported & allowed
+        const bool canUseExternalOverlay = (m_env.visualTier == QLatin1String("TIER_A") || m_env.visualTier == QLatin1String("TIER_B")) &&
+                                           m_config->settings().animationsEnabled;
+        if (canUseExternalOverlay && m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader) {
             m_uiLoader();
         }
 
@@ -131,9 +144,15 @@ AppController::AppController(Identity* identity,
                 true,
                 false);
         }
+        m_pendingRequestOverlayShown = shown;
+        emit pendingRequestChanged();
         if (!shown) {
-            sendDesktopNotification(QStringLiteral("ZenDrop request from ") + s.peerDisplayName, desc);
-            showMainWindow();
+            const QString notifBody = s.previewFileCount > 0
+                ? QStringLiteral("%1 (%2 item(s), %3) · SAS %4").arg(desc).arg(s.previewFileCount).arg(totalSz, s.sasCode)
+                : QStringLiteral("%1 · SAS %2").arg(desc, s.sasCode);
+            sendInteractiveRequestNotification(s.sessionId, QStringLiteral("ZenDrop request from ") + s.peerDisplayName, notifBody);
+            if (!EnvironmentDetector::isSessionLocked())
+                showMainWindow();
         }
     });
 
@@ -147,10 +166,15 @@ AppController::AppController(Identity* identity,
         syncTrustToDiscovery();
         emit trustedChanged();
         setBanner(QStringLiteral("Connected to %1 (TLS 1.3 · %2)").arg(s.peerDisplayName, s.sasCode), false);
-        if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
+        const bool canUseExternalOverlay = (m_env.visualTier == QLatin1String("TIER_A") || m_env.visualTier == QLatin1String("TIER_B")) &&
+                                           m_config->settings().animationsEnabled;
+        if (canUseExternalOverlay && m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
             m_uiLoader();
+        bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine())
-            m_overlay->showConnectionConfirmed(s.peerDisplayName, QStringLiteral("Encrypted nearby connection established"));
+            shown = m_overlay->showConnectionConfirmed(s.peerDisplayName, QStringLiteral("Encrypted nearby connection established"));
+        if (!shown)
+            sendDesktopNotification(QStringLiteral("Connected to ") + s.peerDisplayName, QStringLiteral("Encrypted nearby TLS 1.3 connection established"));
         emit navigateToTab(1);
 
         if (m_multiSendSessionPaths.contains(s.sessionId)) {
@@ -181,19 +205,19 @@ AppController::AppController(Identity* identity,
             emit sessionChanged();
         }
         const QString who = peerName.isEmpty() ? QStringLiteral("Recipient") : peerName;
+        const bool isCancel = reason.contains(QLatin1String("cancel"), Qt::CaseInsensitive);
+        const QString tTitle = isCancel ? QStringLiteral("Transfer cancelled") : QStringLiteral("Transfer declined");
+        const QString tSub = isCancel
+            ? QStringLiteral("Connection request cancelled")
+            : QStringLiteral("%1 declined the transfer request").arg(who);
+        bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine()) {
-            if (reason.contains(QLatin1String("cancel"), Qt::CaseInsensitive)) {
-                m_overlay->showStatusToast(QStringLiteral("cancelled"),
-                                           QStringLiteral("Transfer cancelled"),
-                                           QStringLiteral("Connection request cancelled"));
-            } else {
-                m_overlay->showStatusToast(QStringLiteral("declined"),
-                                           QStringLiteral("Transfer declined"),
-                                           QStringLiteral("%1 declined the transfer request").arg(who));
-            }
+            shown = m_overlay->showStatusToast(isCancel ? QStringLiteral("cancelled") : QStringLiteral("declined"), tTitle, tSub);
         } else if (m_overlay) {
             m_overlay->dismissActive(true);
         }
+        if (!shown)
+            sendDesktopNotification(tTitle, tSub);
         setBanner(QStringLiteral("Connection with %1 %2").arg(peerName.isEmpty() ? QStringLiteral("peer") : peerName, reason.toLower()), false);
     });
 
@@ -210,13 +234,15 @@ AppController::AppController(Identity* identity,
             m_activeSessionId.clear();
             emit sessionChanged();
         }
+        const QString failSub = reason.isEmpty() ? QStringLiteral("Unable to establish encrypted nearby connection") : reason;
+        bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine()) {
-            m_overlay->showStatusToast(QStringLiteral("failed"),
-                                       QStringLiteral("Connection failed"),
-                                       reason.isEmpty() ? QStringLiteral("Unable to establish encrypted nearby connection") : reason);
+            shown = m_overlay->showStatusToast(QStringLiteral("failed"), QStringLiteral("Connection failed"), failSub);
         } else if (m_overlay) {
             m_overlay->dismissActive(true);
         }
+        if (!shown)
+            sendDesktopNotification(QStringLiteral("Connection failed"), failSub);
         setBanner(reason, true);
     });
 
@@ -235,7 +261,8 @@ AppController::AppController(Identity* identity,
             m_pendingOffer = ts;
             m_hasPendingOffer = true;
             emit pendingOfferChanged();
-            showMainWindow();
+            if (!EnvironmentDetector::isSessionLocked())
+                showMainWindow();
         }
         emit transfersChanged();
         syncTrayState();
@@ -253,17 +280,15 @@ AppController::AppController(Identity* identity,
         syncTrayState();
         if (ts.status == QLatin1String("cancelled") || ts.status == QLatin1String("rejected")) {
             emit historyChanged();
-            if (m_overlay && m_overlay->hasQmlEngine()) {
-                if (ts.status == QLatin1String("cancelled")) {
-                    m_overlay->showStatusToast(QStringLiteral("cancelled"),
-                                               QStringLiteral("Transfer cancelled"),
-                                               QStringLiteral("Transfer stopped before completion"));
-                } else {
-                    m_overlay->showStatusToast(QStringLiteral("declined"),
-                                               QStringLiteral("Transfer declined"),
-                                               QStringLiteral("File transfer offer declined"));
-                }
-            }
+            const bool isCancel = (ts.status == QLatin1String("cancelled"));
+            const QString tTitle = isCancel ? QStringLiteral("Transfer cancelled") : QStringLiteral("Transfer declined");
+            const QString tSub = isCancel ? QStringLiteral("Transfer stopped before completion")
+                                          : QStringLiteral("File transfer offer declined");
+            bool shown = false;
+            if (m_overlay && m_overlay->hasQmlEngine())
+                shown = m_overlay->showStatusToast(isCancel ? QStringLiteral("cancelled") : QStringLiteral("declined"), tTitle, tSub);
+            if (!shown)
+                sendDesktopNotification(tTitle, tSub);
         }
     });
 
@@ -282,9 +307,11 @@ AppController::AppController(Identity* identity,
             .arg(ts.files.size())
             .arg(fileWord, formatBytes(ts.totalBytes));
         setBanner(toastSub, false);
+        bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine())
-            m_overlay->showStatusToast(QStringLiteral("completed"), QStringLiteral("Transfer complete"), toastSub);
-        sendDesktopNotification(QStringLiteral("ZenDrop transfer complete"), toastSub);
+            shown = m_overlay->showStatusToast(QStringLiteral("completed"), QStringLiteral("Transfer complete"), toastSub);
+        if (!shown)
+            sendDesktopNotification(QStringLiteral("ZenDrop transfer complete"), toastSub);
     });
 
     connect(m_engine, &TransferEngine::transferFailed, this, [this](const TransferState& ts) {
@@ -299,8 +326,11 @@ AppController::AppController(Identity* identity,
             ? QStringLiteral("Connection interrupted before completion")
             : ts.errorMessage;
         setBanner(QStringLiteral("Transfer failed: ") + errText, true);
+        bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine())
-            m_overlay->showStatusToast(QStringLiteral("failed"), QStringLiteral("Transfer failed"), errText);
+            shown = m_overlay->showStatusToast(QStringLiteral("failed"), QStringLiteral("Transfer failed"), errText);
+        if (!shown)
+            sendDesktopNotification(QStringLiteral("Transfer failed"), errText);
     });
 
     connect(m_engine, &TransferEngine::peerRequestedFiles, this, [this](const QString& /*sid*/, const QString& peerName, const QString& note) {
@@ -309,8 +339,10 @@ AppController::AppController(Identity* identity,
             : QStringLiteral("%1 requested files: \"%2\"").arg(peerName, note);
         setBanner(msg, false);
         sendDesktopNotification(QStringLiteral("File request from ") + peerName, msg);
-        showMainWindow();
-        emit navigateToTab(1);
+        if (!EnvironmentDetector::isSessionLocked()) {
+            showMainWindow();
+            emit navigateToTab(1);
+        }
     });
 
     if (m_overlay) {
@@ -437,8 +469,10 @@ void AppController::setupTray(QWindow* mainWindow) {
     }
     delete sni;
 
-    // Fallback for bare X11 environments without a D-Bus StatusNotifierWatcher host
-    if (m_legacyTraySetup && m_legacyTraySetup()) {
+    // Fallback for bare X11 environments ONLY when an actual _NET_SYSTEM_TRAY_Sn manager is running!
+    // Never load libzendrop_ui.so (Qt6::Widgets + Qt6::Qml) in background mode on trayless sessions!
+    if (m_env.displayServer == QLatin1String("x11") && m_env.x11SystemTrayAvailable &&
+        m_legacyTraySetup && m_legacyTraySetup()) {
         m_legacyTrayActive = true;
         syncTrayState();
     }
@@ -595,6 +629,7 @@ QVariantMap AppController::pendingRequestMap() const {
     m[QStringLiteral("totalSizeText")] = m_pendingRequest.previewFileCount > 0 ? formatBytes(m_pendingRequest.previewTotalBytes) : QString();
     m[QStringLiteral("fileNames")] = m_pendingRequest.previewFileNames;
     m[QStringLiteral("isRemote")] = m_pendingRequestIsRemote;
+    m[QStringLiteral("showInAppDialog")] = !m_pendingRequestOverlayShown;
     return m;
 }
 
@@ -1522,41 +1557,55 @@ void AppController::dismissActiveOverlay() {
 }
 
 bool AppController::thunarInstalled() const {
-    QFile f(QDir::homePath() + QStringLiteral("/.config/Thunar/uca.xml"));
-    if (!f.open(QIODevice::ReadOnly)) return false;
-    return f.readAll().contains("zendrop-send-nearby");
+    return FileManagerAdapter::isInstalled(QStringLiteral("thunar"));
+}
+
+QVariantList AppController::fileManagersList() const {
+    return FileManagerAdapter::toVariantList(FileManagerAdapter::listAll());
 }
 
 bool AppController::installThunarIntegration() {
-    const QStringList candidates{
-        QStringLiteral("/usr/share/zendrop/thunar/install-thunar-action.sh"),
-        QDir::homePath() + QStringLiteral("/Projects/ZenDrop/assets/thunar/install-thunar-action.sh")
-    };
-    for (const QString& script : candidates) {
-        if (QFileInfo::exists(script)) {
-            const int rc = QProcess::execute(QStringLiteral("/usr/bin/bash"), {script});
-            emit settingsChanged();
-            setBanner(rc == 0 ? QStringLiteral("Added 'Send Nearby with ZenDrop' to Thunar") : QStringLiteral("Failed to update Thunar actions"), rc != 0);
-            return rc == 0;
-        }
-    }
-    return false;
+    return installFileManagerIntegration(QStringLiteral("thunar"));
 }
 
 bool AppController::uninstallThunarIntegration() {
-    const QStringList candidates{
-        QStringLiteral("/usr/share/zendrop/thunar/uninstall-thunar-action.sh"),
-        QDir::homePath() + QStringLiteral("/Projects/ZenDrop/assets/thunar/uninstall-thunar-action.sh")
-    };
-    for (const QString& script : candidates) {
-        if (QFileInfo::exists(script)) {
-            const int rc = QProcess::execute(QStringLiteral("/usr/bin/bash"), {script});
-            emit settingsChanged();
-            setBanner(rc == 0 ? QStringLiteral("Removed ZenDrop action from Thunar") : QStringLiteral("Failed to update Thunar actions"), rc != 0);
-            return rc == 0;
-        }
+    return uninstallFileManagerIntegration(QStringLiteral("thunar"));
+}
+
+bool AppController::installFileManagerIntegration(const QString& fmId) {
+    QString err;
+    const bool ok = FileManagerAdapter::install(fmId, &err);
+    emit settingsChanged();
+    setBanner(ok ? QStringLiteral("Enabled 'Share with ZenDrop' for %1").arg(fmId)
+                 : (err.isEmpty() ? QStringLiteral("Failed to enable file manager integration") : err),
+              !ok);
+    return ok;
+}
+
+bool AppController::uninstallFileManagerIntegration(const QString& fmId) {
+    QString err;
+    const bool ok = FileManagerAdapter::uninstall(fmId, &err);
+    emit settingsChanged();
+    setBanner(ok ? QStringLiteral("Removed 'Share with ZenDrop' from %1").arg(fmId)
+                 : (err.isEmpty() ? QStringLiteral("Failed to remove file manager integration") : err),
+              !ok);
+    return ok;
+}
+
+int AppController::installDetectedFileManagers() {
+    QStringList installedIds;
+    QString err;
+    const int count = FileManagerAdapter::installDetected(&installedIds, &err);
+    emit settingsChanged();
+    if (count > 0) {
+        setBanner(QStringLiteral("Enabled 'Share with ZenDrop' across %1 detected file manager(s): %2")
+                      .arg(count)
+                      .arg(installedIds.join(QStringLiteral(", "))),
+                  false);
+    } else {
+        setBanner(err.isEmpty() ? QStringLiteral("No supported file managers detected on this system") : err, !err.isEmpty());
     }
-    return false;
+    return count;
 }
 
 QString AppController::formatBytes(qint64 bytes) const {
@@ -1578,20 +1627,93 @@ void AppController::sendDesktopNotification(const QString& title, const QString&
         EnvironmentDetector::isDoNotDisturbActive(m_env.desktopEnvironment, m_env.caelestiaDetected)) {
         return;
     }
-    QDBusInterface notify(QStringLiteral("org.freedesktop.Notifications"),
-                          QStringLiteral("/org/freedesktop/Notifications"),
-                          QStringLiteral("org.freedesktop.Notifications"),
-                          QDBusConnection::sessionBus());
-    if (notify.isValid()) {
-        notify.asyncCall(QStringLiteral("Notify"),
-                         QStringLiteral("ZenDrop"),
-                         static_cast<uint>(0),
-                         QStringLiteral("io.github.zendrop.ZenDrop"),
-                         title,
-                         body,
-                         QStringList(),
-                         QVariantMap(),
-                         5000);
+    const bool redactForLock = EnvironmentDetector::isSessionLockedOrUnknown();
+    const QString safeTitle = redactForLock ? QStringLiteral("ZenDrop activity") : title;
+    const QString safeBody = redactForLock
+        ? QStringLiteral("Open ZenDrop in your unlocked desktop session to view transfer details.")
+        : body;
+
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.Notifications"),
+            QStringLiteral("/org/freedesktop/Notifications"),
+            QStringLiteral("org.freedesktop.Notifications"),
+            QStringLiteral("Notify"));
+        msg << QStringLiteral("ZenDrop")
+            << static_cast<uint>(0)
+            << QStringLiteral("io.github.zendrop.ZenDrop")
+            << safeTitle
+            << safeBody
+            << QStringList()
+            << QVariantMap()
+            << 5000;
+        bus.asyncCall(msg);
+    }
+}
+
+void AppController::sendInteractiveRequestNotification(const QString& sessionId,
+                                                       const QString& title,
+                                                       const QString& body) {
+    if (!m_config->settings().zendropEnabled)
+        return;
+    if (m_config->settings().respectDnd &&
+        EnvironmentDetector::isDoNotDisturbActive(m_env.desktopEnvironment, m_env.caelestiaDetected)) {
+        return;
+    }
+    const bool redactForLock = EnvironmentDetector::isSessionLockedOrUnknown();
+    const QString safeTitle = redactForLock ? QStringLiteral("ZenDrop incoming request") : title;
+    const QString safeBody = redactForLock
+        ? QStringLiteral("Open ZenDrop in your unlocked session to verify sender identity and approve.")
+        : body;
+
+    // Never attach interactive Accept buttons while the screen is locked or lock state is indeterminate
+    QStringList actions;
+    if (!redactForLock && m_env.notificationActionsSupported && !sessionId.isEmpty()) {
+        actions << QStringLiteral("accept") << QStringLiteral("Accept")
+                << QStringLiteral("decline") << QStringLiteral("Decline");
+    }
+
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return;
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("Notify"));
+    msg << QStringLiteral("ZenDrop")
+        << static_cast<uint>(0)
+        << QStringLiteral("io.github.zendrop.ZenDrop")
+        << safeTitle
+        << safeBody
+        << actions
+        << QVariantMap()
+        << 12000;
+    QDBusPendingCall call = bus.asyncCall(msg);
+    if (!actions.isEmpty()) {
+        auto* watcher = new QDBusPendingCallWatcher(call, this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, sessionId](QDBusPendingCallWatcher* w) {
+            QDBusPendingReply<uint> reply = *w;
+            if (reply.isValid() && reply.value() > 0) {
+                if (m_activeNotifSessions.size() >= 32)
+                    m_activeNotifSessions.clear();
+                m_activeNotifSessions.insert(reply.value(), sessionId);
+            }
+            w->deleteLater();
+        });
+    }
+}
+
+void AppController::onNotificationActionInvoked(uint notifId, const QString& actionKey) {
+    const QString sid = m_activeNotifSessions.take(notifId);
+    if (sid.isEmpty() || EnvironmentDetector::isSessionLocked())
+        return;
+    if (actionKey == QLatin1String("accept")) {
+        acceptIncomingRequest(sid, false);
+    } else if (actionKey == QLatin1String("decline")) {
+        declineIncomingRequest(sid);
     }
 }
 
@@ -1648,11 +1770,14 @@ WormholeEngine* AppController::ensureWormholeEngine() {
     connect(m_wormhole.get(), &WormholeEngine::senderPeerAuthenticated, this,
             [this](const QString& sid, const QString& peerName, const QString& verifierCode,
                    int fileCount, qint64 totalBytes, const QStringList& previewNames) {
-        if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
+        const bool canUseExternalOverlay = (m_env.visualTier == QLatin1String("TIER_A") || m_env.visualTier == QLatin1String("TIER_B")) &&
+                                           m_config->settings().animationsEnabled;
+        if (canUseExternalOverlay && m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
             m_uiLoader();
 
+        bool shown = false;
         if (m_overlay) {
-            const bool ok = m_overlay->showSenderPendingApproval(
+            shown = m_overlay->showSenderPendingApproval(
                 sid,
                 peerName,
                 QStringLiteral("Waiting for approval"),
@@ -1662,7 +1787,12 @@ WormholeEngine* AppController::ensureWormholeEngine() {
                 previewNames,
                 QStringLiteral("Waiting for recipient approval"),
                 /*withWave=*/true);
-            if (ok) ++m_remoteOverlayCount;
+            if (shown) ++m_remoteOverlayCount;
+        }
+        if (!shown) {
+            sendDesktopNotification(
+                QStringLiteral("Authenticated with ") + peerName,
+                QStringLiteral("Waiting for recipient approval · Code %1").arg(verifierCode));
         }
         setBanner(QStringLiteral("Authenticated with %1 · Waiting for recipient acceptance").arg(peerName), false);
         emit remoteChanged();
@@ -1682,9 +1812,11 @@ WormholeEngine* AppController::ensureWormholeEngine() {
         m_pendingRequest.previewFileNames = offer.previewFileNames;
         m_hasPendingRequest = true;
         m_pendingRequestIsRemote = true;
-        emit pendingRequestChanged();
+        m_pendingRequestOverlayShown = false;
 
-        if (m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
+        const bool canUseExternalOverlay = (m_env.visualTier == QLatin1String("TIER_A") || m_env.visualTier == QLatin1String("TIER_B")) &&
+                                           m_config->settings().animationsEnabled;
+        if (canUseExternalOverlay && m_overlay && !m_overlay->hasQmlEngine() && m_uiLoader)
             m_uiLoader();
 
         const QString szText = formatBytes(offer.uncompressedBytes);
@@ -1706,11 +1838,15 @@ WormholeEngine* AppController::ensureWormholeEngine() {
                 true);
             if (shown) ++m_remoteOverlayCount;
         }
+        m_pendingRequestOverlayShown = shown;
+        emit pendingRequestChanged();
         if (!shown) {
-            sendDesktopNotification(
+            sendInteractiveRequestNotification(
+                offer.sessionId,
                 QStringLiteral("Remote transfer from ") + offer.senderName,
                 QStringLiteral("%1 file(s) (%2) · Code %3").arg(offer.fileCount).arg(szText, offer.verifierCode));
-            showMainWindow();
+            if (!EnvironmentDetector::isSessionLocked())
+                showMainWindow();
         }
         emit remoteChanged();
     });
@@ -1718,12 +1854,14 @@ WormholeEngine* AppController::ensureWormholeEngine() {
     // PROTOCOL EVENT 2 (BOTH ENDPOINTS): Recipient accepted AND authenticated Transit channel ("go\n") is live!
     connect(m_wormhole.get(), &WormholeEngine::connectionConfirmed, this,
             [this](const QString& /*sid*/, const QString& peerName, const QString& transportMode) {
+        const QString sub = QStringLiteral("Encrypted %1 connection established").arg(transportMode);
+        bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine()) {
-            const bool ok = m_overlay->showConnectionConfirmed(
-                peerName,
-                QStringLiteral("Encrypted %1 connection established").arg(transportMode));
-            if (ok) ++m_remoteOverlayCount;
+            shown = m_overlay->showConnectionConfirmed(peerName, sub);
+            if (shown) ++m_remoteOverlayCount;
         }
+        if (!shown)
+            sendDesktopNotification(QStringLiteral("Connected to ") + peerName, sub);
         setBanner(QStringLiteral("Connected to %1 via %2 — streaming encrypted files").arg(peerName, transportMode), false);
         emit remoteChanged();
     });
@@ -1764,9 +1902,11 @@ WormholeEngine* AppController::ensureWormholeEngine() {
             .arg(fileCount)
             .arg(fileWord, formatBytes(totalBytes));
         setBanner(toastSub, false);
+        bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine())
-            m_overlay->showStatusToast(QStringLiteral("completed"), QStringLiteral("Transfer complete"), toastSub);
-        sendDesktopNotification(QStringLiteral("ZenDrop remote transfer complete"), toastSub);
+            shown = m_overlay->showStatusToast(QStringLiteral("completed"), QStringLiteral("Transfer complete"), toastSub);
+        if (!shown)
+            sendDesktopNotification(QStringLiteral("ZenDrop remote transfer complete"), toastSub);
     });
 
     connect(m_wormhole.get(), &WormholeEngine::sessionEnded, this,
@@ -1813,33 +1953,36 @@ WormholeEngine* AppController::ensureWormholeEngine() {
         // IMPORTANT (Section 2 & 3): Never play confirmation animation on Decline, Expire, Cancel, or Failure!
         // Retract any active panel and present a card-only top-center status toast (0 water ripples).
         if (termState != WormholeEngine::State::Completed) {
-            if (m_overlay && m_overlay->hasQmlEngine()) {
-                if (termState == WormholeEngine::State::Declined) {
-                    m_overlay->showStatusToast(
-                        QStringLiteral("declined"),
-                        QStringLiteral("Transfer declined"),
-                        reason.isEmpty() ? QStringLiteral("Recipient declined the transfer request") : reason);
-                } else if (termState == WormholeEngine::State::Cancelled) {
-                    m_overlay->showStatusToast(
-                        QStringLiteral("cancelled"),
-                        QStringLiteral("Transfer cancelled"),
-                        QStringLiteral("Transfer stopped before completion"));
-                } else if (termState == WormholeEngine::State::Expired) {
-                    m_overlay->showStatusToast(
-                        QStringLiteral("failed"),
-                        QStringLiteral("Invitation expired"),
-                        reason.isEmpty() ? QStringLiteral("One-time invitation code expired") : reason);
-                } else if (termState == WormholeEngine::State::Failed) {
-                    m_overlay->showStatusToast(
-                        QStringLiteral("failed"),
-                        QStringLiteral("Connection failed"),
-                        reason.isEmpty() ? QStringLiteral("Unable to complete remote connection") : reason);
-                } else if (m_overlay->isActive()) {
-                    m_overlay->dismissActive(true);
-                }
+            QString tMode;
+            QString tTitle;
+            QString tSub;
+            if (termState == WormholeEngine::State::Declined) {
+                tMode = QStringLiteral("declined");
+                tTitle = QStringLiteral("Transfer declined");
+                tSub = reason.isEmpty() ? QStringLiteral("Recipient declined the transfer request") : reason;
+            } else if (termState == WormholeEngine::State::Cancelled) {
+                tMode = QStringLiteral("cancelled");
+                tTitle = QStringLiteral("Transfer cancelled");
+                tSub = QStringLiteral("Transfer stopped before completion");
+            } else if (termState == WormholeEngine::State::Expired) {
+                tMode = QStringLiteral("failed");
+                tTitle = QStringLiteral("Invitation expired");
+                tSub = reason.isEmpty() ? QStringLiteral("One-time invitation code expired") : reason;
+            } else if (termState == WormholeEngine::State::Failed) {
+                tMode = QStringLiteral("failed");
+                tTitle = QStringLiteral("Connection failed");
+                tSub = reason.isEmpty() ? QStringLiteral("Unable to complete remote connection") : reason;
+            }
+
+            bool shown = false;
+            if (!tMode.isEmpty() && m_overlay && m_overlay->hasQmlEngine()) {
+                shown = m_overlay->showStatusToast(tMode, tTitle, tSub);
             } else if (m_overlay && m_overlay->isActive()) {
                 m_overlay->dismissActive(true);
             }
+            if (!shown && !tTitle.isEmpty())
+                sendDesktopNotification(tTitle, tSub);
+
             const bool isErr = (termState == WormholeEngine::State::Failed || termState == WormholeEngine::State::Expired);
             setBanner(reason, isErr);
         }
@@ -1975,7 +2118,12 @@ QJsonObject AppController::liveStatusJson() const {
     o[QStringLiteral("remoteState")] = m_wormhole ? m_wormhole->stateString() : QStringLiteral("unloaded");
     o[QStringLiteral("remoteCode")] = m_wormhole ? m_wormhole->invitationCode() : QString();
     o[QStringLiteral("remoteOverlayEvents")] = m_remoteOverlayCount;
+    o[QStringLiteral("desktopEnvironment")] = m_env.desktopEnvironment;
+    o[QStringLiteral("desktopId")] = m_env.desktopId;
+    o[QStringLiteral("compositor")] = m_env.compositor;
+    o[QStringLiteral("visualTier")] = m_env.visualTier;
     o[QStringLiteral("overlayMode")] = m_env.overlayMode;
+    o[QStringLiteral("trayAvailable")] = trayAvailable();
     o[QStringLiteral("uiLoaded")] = (m_mainWindow != nullptr);
     o[QStringLiteral("browsingActive")] = m_discovery->isBrowsing();
     return o;

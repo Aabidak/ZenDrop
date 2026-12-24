@@ -233,7 +233,7 @@ int apiRunOverlayWorker(int /*argc*/,
     auto stdinBuf = std::make_shared<QByteArray>();
     auto* notifier = new QSocketNotifier(STDIN_FILENO, QSocketNotifier::Read, app);
     QObject::connect(notifier, &QSocketNotifier::activated, app,
-                     [notifier, stdinBuf, config, &overlay, &idleExitTimer, app]() {
+                     [notifier, stdinBuf, config, &overlay, &idleExitTimer, &writeJson, app]() {
         char chunk[4096];
         const ssize_t n = ::read(STDIN_FILENO, chunk, sizeof(chunk));
         if (n <= 0) {
@@ -272,7 +272,10 @@ int apiRunOverlayWorker(int /*argc*/,
             };
 
             bool ok = false;
+            QString fbTitle, fbBody;
             if (cmd == QLatin1String("incoming")) {
+                fbTitle = QStringLiteral("ZenDrop request from ") + o.value(QStringLiteral("senderName")).toString();
+                fbBody = o.value(QStringLiteral("description")).toString();
                 ok = overlay.showIncomingRequest(
                     o.value(QStringLiteral("sessionId")).toString(),
                     o.value(QStringLiteral("senderName")).toString(),
@@ -287,6 +290,8 @@ int apiRunOverlayWorker(int /*argc*/,
                     o.value(QStringLiteral("allowTrustPin")).toBool(true),
                     o.value(QStringLiteral("isRemote")).toBool(false));
             } else if (cmd == QLatin1String("sender_pending")) {
+                fbTitle = QStringLiteral("Waiting for ") + o.value(QStringLiteral("peerName")).toString();
+                fbBody = o.value(QStringLiteral("description")).toString();
                 ok = overlay.showSenderPendingApproval(
                     o.value(QStringLiteral("sessionId")).toString(),
                     o.value(QStringLiteral("peerName")).toString(),
@@ -298,14 +303,20 @@ int apiRunOverlayWorker(int /*argc*/,
                     o.value(QStringLiteral("description")).toString(),
                     o.value(QStringLiteral("withWave")).toBool(true));
             } else if (cmd == QLatin1String("confirmed")) {
+                fbTitle = QStringLiteral("Connected to ") + o.value(QStringLiteral("peerName")).toString();
+                fbBody = o.value(QStringLiteral("channelSubtitle")).toString();
                 ok = overlay.showConnectionConfirmed(
                     o.value(QStringLiteral("peerName")).toString(),
                     o.value(QStringLiteral("channelSubtitle")).toString());
             } else if (cmd == QLatin1String("completed")) {
+                fbTitle = QStringLiteral("ZenDrop transfer complete");
+                fbBody = o.value(QStringLiteral("summary")).toString();
                 ok = overlay.showTransferComplete(
                     o.value(QStringLiteral("summary")).toString(),
                     o.value(QStringLiteral("withWave")).toBool(true));
             } else if (cmd == QLatin1String("toast")) {
+                fbTitle = o.value(QStringLiteral("title")).toString();
+                fbBody = o.value(QStringLiteral("subtitle")).toString();
                 ok = overlay.showStatusToast(
                     o.value(QStringLiteral("stateKind")).toString(),
                     o.value(QStringLiteral("title")).toString(),
@@ -322,6 +333,13 @@ int apiRunOverlayWorker(int /*argc*/,
             } else if (cmd == QLatin1String("dismiss")) {
                 overlay.dismissActive(o.value(QStringLiteral("graceful")).toBool(true));
                 ok = overlay.isActive();
+            }
+            if (!ok && !fbTitle.isEmpty()) {
+                writeJson(QJsonObject{
+                    {QStringLiteral("ev"), QStringLiteral("fallbackNotice")},
+                    {QStringLiteral("title"), fbTitle},
+                    {QStringLiteral("body"), fbBody}
+                });
             }
             if (!ok && !overlay.isActive()) {
                 idleExitTimer.start();

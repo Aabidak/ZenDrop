@@ -3,6 +3,7 @@ import QtQuick
 Item {
     id: control
     property bool checked: false
+    property string accessibleLabel: "Toggle switch"
     required property var theme
     signal toggled(bool checked)
 
@@ -11,6 +12,11 @@ Item {
     width: implicitWidth
     height: implicitHeight
     activeFocusOnTab: true
+
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: control.accessibleLabel
+    Accessible.checkable: true
+    Accessible.checked: control.checked
 
     Keys.onSpacePressed: {
         control.checked = !control.checked

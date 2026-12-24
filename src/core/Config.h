@@ -27,7 +27,8 @@ struct AppSettings {
     bool reducedMotion = false;
     bool multiMonitorAnimation = false;
     QString accentColor = QStringLiteral("#38bdf8");
-    QString themeMode = QStringLiteral("system"); // system | dark | light | caelestia
+    QString themeMode = QStringLiteral("system"); // system | dark | light | adaptive | caelestia
+    bool highContrast = false;
     bool notificationSounds = false;
     bool respectDnd = true;
     bool respectFullscreen = true;
@@ -106,6 +107,7 @@ public:
     QString dbPath() const { return m_dataDir + QStringLiteral("/zendrop.sqlite"); }
 
     AppSettings settings() const { return m_settings; }
+    void setTransientSettings(const AppSettings& s) { m_settings = s; }
     void reload() { loadSettings(); }
     bool saveSettings(const AppSettings& s, QString* errorOut = nullptr);
     QJsonObject settingsToJson() const;

@@ -55,11 +55,11 @@ bool WorkerOverlayHost::checkGateAllowsOverlay(bool isIncomingRequest, QString* 
         if (reasonOut) *reasonOut = QStringLiteral("Session locked — overlay suppressed for privacy");
         return false;
     }
-    if (cfg.respectDnd && EnvironmentDetector::isDoNotDisturbActive(m_env.desktopEnvironment, m_env.caelestiaDetected)) {
+    if (cfg.respectDnd && EnvironmentDetector::isDoNotDisturbActive(m_env.desktopId, m_env.caelestiaDetected)) {
         if (reasonOut) *reasonOut = QStringLiteral("Do Not Disturb active");
         return false;
     }
-    if (cfg.respectFullscreen && EnvironmentDetector::isFullscreenActive(m_env.displayServer, m_env.desktopEnvironment)) {
+    if (cfg.respectFullscreen && EnvironmentDetector::isFullscreenActive(m_env.displayServer, m_env.desktopId)) {
         if (reasonOut) *reasonOut = QStringLiteral("Fullscreen application active");
         return false;
     }
@@ -67,9 +67,11 @@ bool WorkerOverlayHost::checkGateAllowsOverlay(bool isIncomingRequest, QString* 
         if (reasonOut) *reasonOut = QStringLiteral("Incoming overlay rate-limited");
         return false;
     }
-    // Non-composited X11 cannot display translucent full-screen shaders safely -> fall back cleanly
-    if (m_env.displayServer == QLatin1String("x11") && !m_env.x11Composited) {
-        if (reasonOut) *reasonOut = QStringLiteral("Uncomposited X11 session");
+    // Tier C (uncomposited X11 or Wayland compositor without zwlr_layer_shell_v1, e.g. GNOME Mutter):
+    // fall back cleanly to native desktop notifications + accessible ZenDrop acceptance dialog without spawning worker!
+    if (m_env.visualTier == QLatin1String("TIER_C") || m_env.visualTier == QLatin1String("HEADLESS") ||
+        (m_env.displayServer == QLatin1String("x11") && !EnvironmentDetector::isX11Composited())) {
+        if (reasonOut) *reasonOut = QStringLiteral("Tier C universal notification & dialog fallback");
         return false;
     }
     return true;
@@ -189,7 +191,6 @@ bool WorkerOverlayHost::showIncomingRequest(const QString& sessionId,
         m_lastMetrics.suppressed = true;
         m_lastMetrics.suppressReason = suppress;
         m_lastMetrics.blurMode = QStringLiteral("none");
-        emit fallbackNoticeNeeded(QStringLiteral("ZenDrop request from ") + senderName, description);
         return false;
     }
     m_rateClock.start();

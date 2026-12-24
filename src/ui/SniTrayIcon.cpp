@@ -1,6 +1,7 @@
 #include "SniTrayIcon.h"
 
 #include <QCoreApplication>
+#include <QDBusConnectionInterface>
 #include <QDBusInterface>
 #include <QDBusMetaType>
 #include <QDBusReply>
@@ -209,8 +210,10 @@ SniTrayIcon::~SniTrayIcon() {
 
 bool SniTrayIcon::isWatcherAvailable() {
     QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected())
+    if (!bus.isConnected() || !bus.interface() ||
+        !bus.interface()->isServiceRegistered(QStringLiteral("org.kde.StatusNotifierWatcher"))) {
         return false;
+    }
     QDBusInterface watcher(QStringLiteral("org.kde.StatusNotifierWatcher"),
                            QStringLiteral("/StatusNotifierWatcher"),
                            QStringLiteral("org.kde.StatusNotifierWatcher"),

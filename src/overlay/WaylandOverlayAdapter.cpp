@@ -1,4 +1,5 @@
 #include "WaylandOverlayAdapter.h"
+#include "../core/Environment.h"
 
 #include <QColor>
 #include <QFile>
@@ -123,7 +124,11 @@ bool g_hyprRuleAttempted = false;
 } // namespace
 
 bool WaylandOverlayAdapter::isAvailable() {
-    return loadLayerShellApi().loaded();
+    if (!loadLayerShellApi().loaded())
+        return false;
+    // Verify the active Wayland compositor actually advertises zwlr_layer_shell_v1 in wl_registry!
+    // Prevents calling LayerShellQt on GNOME Mutter or Enlightenment Wayland even when libLayerShellQtInterface.so.6 is installed.
+    return EnvironmentDetector::probeWaylandProtocols().layerShellProtocol;
 }
 
 bool WaylandOverlayAdapter::ensureHyprlandLayerBlurRule() {
@@ -178,7 +183,10 @@ bool WaylandOverlayAdapter::ensureHyprlandLayerBlurRule() {
 }
 
 bool WaylandOverlayAdapter::nativeBackdropBlurActive() {
-    return g_hyprBlurActive;
+    if (g_hyprBlurActive)
+        return true;
+    // KDE Plasma KWin Wayland exposes org_kde_kwin_blur_manager natively
+    return EnvironmentDetector::probeWaylandProtocols().kdeBlurProtocol;
 }
 
 bool WaylandOverlayAdapter::configureFullDisplayWaveSurface(QWindow* window, QScreen* screen, bool interceptClickForSafety) {

@@ -5,10 +5,23 @@ Name=ZenDrop
 GenericName=Nearby & Remote File Sharing
 Comment=Share seamlessly across nearby LAN (TLS 1.3) and remote Magic Wormhole connections
 Exec=zendrop -- %F
+TryExec=zendrop
 Icon=io.github.zendrop.ZenDrop
 Terminal=false
-Categories=Network;FileTransfer;
-Keywords=share;nearby;remote;wormhole;transfer;files;lan;mdns;tls;zendrop;
+Categories=Network;FileTransfer;Utility;
+Keywords=share;nearby;remote;wormhole;transfer;files;lan;mdns;tls;zendrop;airdrop;
+MimeType=x-scheme-handler/zendrop;
+Actions=SendFiles;RemoteShare;
 StartupNotify=true
 StartupWMClass=zendrop
 X-Desktop-File-Install-Version=0.27
+
+[Desktop Action SendFiles]
+Name=Share with ZenDrop
+Icon=io.github.zendrop.ZenDrop
+Exec=zendrop send -- %F
+
+[Desktop Action RemoteShare]
+Name=Remote Share (One-Time Code)
+Icon=io.github.zendrop.ZenDrop
+Exec=zendrop --tab 5

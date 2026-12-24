@@ -38,16 +38,17 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6, libstdc++6, libqt6core6t64 | libqt6core6, libqt6gui6, libqt6widgets6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, libqt6network6, libqt6dbus6, libqt6svg6, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-effects, libssl3t64 | libssl3, libsqlite3-0, zlib1g, libx11-6, libxfixes3, libwayland-client0
+Depends: libc6, libstdc++6, libqt6core6t64 | libqt6core6, libqt6gui6, libqt6widgets6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, libqt6network6, libqt6dbus6, libqt6svg6, qt6-wayland, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-effects, libssl3t64 | libssl3, libsqlite3-0, zlib1g, libx11-6, libxfixes3, libwayland-client0
 Recommends: avahi-utils, liblayershellqtinterface6, libsodium26 | libsodium23
 Maintainer: ZenDrop Maintainers <maintainers@zendrop.invalid>
 Homepage: https://github.com/zendrop-project/zendrop
-Description: Lightweight Linux-native nearby (TLS 1.3) and remote (Magic Wormhole) file sharing
+Description: Universal Linux-native nearby (TLS 1.3) and remote (Magic Wormhole) file sharing
  ZenDrop enables fast, mutually authenticated TLS 1.3 file and folder sharing
- across nearby Linux desktops (XFCE/X11 and Hyprland/Wayland) plus optional
+ across Linux desktops (Xfce, Hyprland, KDE Plasma, GNOME, Sway, i3, MATE,
+ Cinnamon, LXQt, LXDE, COSMIC, Enlightenment, and headless CLI) plus optional
  open-source Magic Wormhole one-time-code remote transfers without accounts,
- telemetry, or paid infrastructure. Includes a synchronized GPU-rendered
- top-center frosted-glass water-ripple & floating connection panel experience.
+ telemetry, or paid infrastructure. Includes capability-adaptive frosted-glass
+ water-ripple & floating connection panels with graceful desktop fallbacks.
 EOF
 
 find "${STAGE_DIR}" -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +

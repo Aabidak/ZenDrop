@@ -114,6 +114,7 @@ bool ConfigStore::loadSettings() {
     m_settings.multiMonitorAnimation = o.value(QStringLiteral("multiMonitorAnimation")).toBool(false);
     m_settings.accentColor = o.value(QStringLiteral("accentColor")).toString(m_settings.accentColor);
     m_settings.themeMode = o.value(QStringLiteral("themeMode")).toString(m_settings.themeMode);
+    m_settings.highContrast = o.value(QStringLiteral("highContrast")).toBool(false);
     m_settings.notificationSounds = o.value(QStringLiteral("notificationSounds")).toBool(false);
     m_settings.respectDnd = o.value(QStringLiteral("respectDnd")).toBool(true);
     m_settings.respectFullscreen = o.value(QStringLiteral("respectFullscreen")).toBool(true);
@@ -158,6 +159,7 @@ QJsonObject ConfigStore::settingsToJson() const {
     o[QStringLiteral("multiMonitorAnimation")] = m_settings.multiMonitorAnimation;
     o[QStringLiteral("accentColor")] = m_settings.accentColor;
     o[QStringLiteral("themeMode")] = m_settings.themeMode;
+    o[QStringLiteral("highContrast")] = m_settings.highContrast;
     o[QStringLiteral("notificationSounds")] = m_settings.notificationSounds;
     o[QStringLiteral("respectDnd")] = m_settings.respectDnd;
     o[QStringLiteral("respectFullscreen")] = m_settings.respectFullscreen;
@@ -244,6 +246,7 @@ bool ConfigStore::updateSettingFromJson(const QString& key, const QJsonValue& va
     else if (key == QLatin1String("multiMonitorAnimation")) next.multiMonitorAnimation = val.toBool();
     else if (key == QLatin1String("accentColor")) next.accentColor = val.toString();
     else if (key == QLatin1String("themeMode")) next.themeMode = val.toString();
+    else if (key == QLatin1String("highContrast")) next.highContrast = val.toBool(false);
     else if (key == QLatin1String("notificationSounds")) next.notificationSounds = val.toBool();
     else if (key == QLatin1String("respectDnd")) next.respectDnd = val.toBool();
     else if (key == QLatin1String("respectFullscreen")) next.respectFullscreen = val.toBool();

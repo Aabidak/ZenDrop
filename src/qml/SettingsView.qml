@@ -13,7 +13,7 @@ Item {
         { id: "system", label: "System" },
         { id: "dark", label: "Dark" },
         { id: "light", label: "Light" },
-        { id: "caelestia", label: "Caelestia" }
+        { id: "adaptive", label: "Wallpaper" }
     ]
 
     FolderDialog {
@@ -51,9 +51,12 @@ Item {
                 }
                 Text {
                     text: (App.envInfo.distroPretty || "Linux") + " · " + (App.envInfo.desktopEnvironment || "") +
-                          " (" + (App.envInfo.displayServer || "") + ") · Overlay: " + (App.envInfo.overlayMode || "")
+                          " (" + (App.envInfo.displayServer || "") + ") · " + (App.envInfo.visualTier || "TIER_C") +
+                          " (" + (App.envInfo.overlayMode || "") + ")"
                     font.pixelSize: 12
                     color: theme.textSecondary
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
                 }
             }
 
@@ -211,7 +214,10 @@ Item {
                             model: root.themeModes
                             delegate: Button {
                                 required property var modelData
-                                readonly property bool active: (cfg.themeMode || "system") === modelData.id
+                                readonly property string curMode: (cfg.themeMode || "system")
+                                readonly property bool active: modelData.id === "adaptive"
+                                    ? (curMode === "adaptive" || curMode === "caelestia" || curMode === "wallpaper")
+                                    : (curMode === modelData.id)
                                 text: modelData.label
                                 implicitHeight: 30
                                 leftPadding: 8
@@ -228,6 +234,17 @@ Item {
                                 contentItem: Text { text: parent.text; elide: Text.ElideRight; font.pixelSize: 11; font.weight: active ? Font.DemiBold : Font.Normal; color: active ? theme.accent : theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                             }
                         }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text { text: "High-contrast accessibility theme"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Boosts text, border, and focus-ring contrast while preserving semantic green/amber/red status indicators."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        }
+                        ZenSwitch { theme: root.theme; accessibleLabel: "High contrast accessibility theme"; checked: Boolean(cfg.highContrast); onToggled: function(v) { App.setSetting("highContrast", v) } }
                     }
 
                     RowLayout {
@@ -549,20 +566,140 @@ Item {
 
                     Rectangle { Layout.fillWidth: true; height: 1; color: theme.borderSubtle }
 
+                    // Universal File Manager Context-Menu Integrations ("Share with ZenDrop" across all 9 target Linux file managers)
                     RowLayout {
                         Layout.fillWidth: true
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
-                            Text { text: "Thunar context menu ('Send Nearby with ZenDrop')"; font.pixelSize: 13; color: theme.textPrimary }
-                            Text { text: App.thunarInstalled ? "Installed in ~/.config/Thunar/uca.xml (safe argv -- %F)" : "Add a reversible context-menu action to Thunar"; font.pixelSize: 11; color: theme.textSecondary }
+                            Text { text: "File manager context menus ('Share with ZenDrop')"; font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.textPrimary }
+                            Text { text: "Safe user-local argv integration (`zendrop send -- %F`), reversible and preserving custom user actions."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         }
                         Button {
-                            text: App.thunarInstalled ? "Remove Action" : "Install Action"
-                            implicitHeight: 32
-                            onClicked: App.thunarInstalled ? App.uninstallThunarIntegration() : App.installThunarIntegration()
-                            background: Rectangle { radius: theme.radiusSm; color: App.thunarInstalled ? theme.dangerSoft : theme.accentSoft; border.width: 1; border.color: App.thunarInstalled ? theme.danger : theme.accentBorder }
-                            contentItem: Text { text: parent.text; font.pixelSize: 12; font.weight: Font.Medium; color: App.thunarInstalled ? theme.danger : theme.accent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            text: "Enable Detected"
+                            implicitHeight: 30
+                            Accessible.name: "Enable Share with ZenDrop for all detected file managers"
+                            onClicked: App.installDetectedFileManagers()
+                            background: Rectangle { radius: theme.radiusSm; color: theme.accentSoft; border.width: 1; border.color: theme.accentBorder }
+                            contentItem: Text { text: parent.text; font.pixelSize: 11; font.weight: Font.DemiBold; color: theme.accent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: App.fileManagers || []
+                            delegate: Rectangle {
+                                id: fmRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: 44
+                                radius: theme.radiusSm
+                                color: theme.surfaceElevated
+                                border.width: 1
+                                border.color: fmRow.modelData.installed ? theme.accentBorder : theme.borderSubtle
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 10
+                                    spacing: 10
+
+                                    Rectangle {
+                                        width: 7
+                                        height: 7
+                                        radius: 3.5
+                                        color: fmRow.modelData.installed
+                                               ? theme.success
+                                               : (fmRow.modelData.detected ? theme.accent : theme.textMuted)
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        Text {
+                                            text: fmRow.modelData.displayName +
+                                                  (fmRow.modelData.detected
+                                                   ? (fmRow.modelData.version ? ("  ·  " + fmRow.modelData.version) : "  ·  Detected")
+                                                   : "  ·  Not detected on PATH")
+                                            font.pixelSize: 12
+                                            font.weight: Font.Medium
+                                            color: fmRow.modelData.detected || fmRow.modelData.installed ? theme.textPrimary : theme.textSecondary
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            text: fmRow.modelData.mechanism
+                                            font.pixelSize: 10
+                                            color: theme.textSecondary
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+
+                                    Button {
+                                        text: fmRow.modelData.installed ? "Remove" : "Enable"
+                                        implicitHeight: 28
+                                        leftPadding: 10
+                                        rightPadding: 10
+                                        Accessible.name: (fmRow.modelData.installed ? "Remove " : "Enable ") + fmRow.modelData.displayName + " integration"
+                                        onClicked: fmRow.modelData.installed
+                                                   ? App.uninstallFileManagerIntegration(fmRow.modelData.id)
+                                                   : App.installFileManagerIntegration(fmRow.modelData.id)
+                                        background: Rectangle {
+                                            radius: 6
+                                            color: fmRow.modelData.installed ? theme.dangerSoft : theme.surface
+                                            border.width: 1
+                                            border.color: fmRow.modelData.installed ? theme.danger : theme.border
+                                        }
+                                        contentItem: Text {
+                                            text: parent.text
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                            color: fmRow.modelData.installed ? theme.danger : theme.textPrimary
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: theme.borderSubtle }
+
+                    // System Tray & Process Lifecycle (Section 8: Full parity when tray is unavailable)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text {
+                                text: App.trayAvailable
+                                      ? "System tray active (StatusNotifierItem / XEmbed)"
+                                      : "System tray host not detected in this desktop session"
+                                font.pixelSize: 13
+                                color: theme.textPrimary
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: App.trayAvailable
+                                      ? "All tray controls (ZenDrop On/Off, Downloads, Quit) are also accessible directly inside this window."
+                                      : "All lifecycle controls remain available directly in ZenDrop. Use Quit to stop background receiving completely (0 resident processes)."
+                                font.pixelSize: 11
+                                color: theme.textSecondary
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Button {
+                            text: "Quit ZenDrop"
+                            implicitHeight: 30
+                            Accessible.name: "Quit ZenDrop and terminate background process"
+                            onClicked: App.quitZenDrop()
+                            background: Rectangle { radius: theme.radiusSm; color: theme.dangerSoft; border.width: 1; border.color: theme.danger }
+                            contentItem: Text { text: parent.text; font.pixelSize: 11; font.weight: Font.DemiBold; color: theme.danger; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         }
                     }
                 }

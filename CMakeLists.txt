@@ -47,7 +47,11 @@ add_custom_command(
 )
 
 # Compile GPU GLSL shaders (separable Gaussian frosted-glass + solitary refractive water-ripple) via Qt Shader Baker (qsb)
-find_program(QSB_EXECUTABLE NAMES qsb HINTS /usr/lib/qt6/bin /usr/bin REQUIRED)
+find_program(QSB_EXECUTABLE
+    NAMES qsb qsb-qt6
+    HINTS /usr/lib64/qt6/bin /usr/lib/qt6/bin /usr/lib/x86_64-linux-gnu/qt6/bin /usr/libexec/qt6 /usr/bin
+    REQUIRED
+)
 set(FLUID_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fluid_wave.frag")
 set(FLUID_SHADER_QSB "${CMAKE_CURRENT_BINARY_DIR}/fluid_wave.frag.qsb")
 set(BLUR_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gaussian_blur.frag")
@@ -88,6 +92,8 @@ add_library(zendrop_core STATIC
     src/core/LocalWormholeServer.cpp
     src/core/Environment.cpp
     src/core/SingleInstance.cpp
+    src/desktop/FileManagerAdapter.cpp
+    src/overlay/CaelestiaThemeAdapter.cpp
     src/ui/QrSvg.cpp
 )
 target_include_directories(zendrop_core PUBLIC
@@ -103,6 +109,7 @@ target_link_libraries(zendrop_core PUBLIC
     ZLIB::ZLIB
     PkgConfig::SQLITE3
     PkgConfig::X11
+    PkgConfig::WAYLAND_CLIENT
     ${CMAKE_DL_LIBS}
 )
 target_compile_options(zendrop_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -112,7 +119,6 @@ target_compile_options(zendrop_core PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(zendrop
     src/main.cpp
     src/overlay/IOverlayHost.h
-    src/overlay/CaelestiaThemeAdapter.cpp
     src/overlay/WorkerOverlayHost.cpp
     src/ui/AppController.cpp
     src/ui/SniTrayIcon.cpp
@@ -155,6 +161,7 @@ target_link_libraries(zendrop_ui PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::DBus
     Qt6::Svg
     PkgConfig::X11
     PkgConfig::WAYLAND_CLIENT

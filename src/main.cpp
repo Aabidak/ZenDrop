@@ -145,11 +145,19 @@ int main(int argc, char* argv[]) {
     QString winGeometrySpec;
     QString rawIpcCmd;
 
+    auto normalizeArgPath = [](const QString& p) -> QString {
+        if (p.isEmpty())
+            return p;
+        // Resolve relative filenames against caller's working directory (e.g. Nautilus/Caja scripts or CLI `./file`)
+        // WITHOUT canonicalFilePath() so SafeFs/addLocalPaths leaf symlink detection stays 100% intact!
+        return QFileInfo(p).isRelative() ? QDir::cleanPath(QDir::current().absoluteFilePath(p)) : p;
+    };
+
     for (int i = 1; i < rawArgs.size(); ++i) {
         const QString& a = rawArgs[i];
         if (afterEndOfOptions) {
             if (!a.isEmpty())
-                initialPaths.append(a);
+                initialPaths.append(normalizeArgPath(a));
             continue;
         }
         if (a == QLatin1String("--")) {
@@ -173,7 +181,7 @@ int main(int argc, char* argv[]) {
         } else if (a == QLatin1String("send") || a == QLatin1String("--gui")) {
             continue;
         } else if (!a.startsWith(QLatin1Char('-'))) {
-            initialPaths.append(a);
+            initialPaths.append(normalizeArgPath(a));
         }
     }
 
