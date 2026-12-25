@@ -26,7 +26,7 @@ strip --strip-debug "${STAGE_DIR}/usr/bin/zendrop"
 find "${STAGE_DIR}/usr/lib" -name 'libzendrop_ui.so' -exec strip --strip-unneeded {} +
 
 mkdir -p "${STAGE_DIR}/usr/share/doc/zendrop"
-cp -p "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/usr/share/doc/zendrop/copyright"
+cp -p "${ROOT_DIR}/debian/copyright" "${STAGE_DIR}/usr/share/doc/zendrop/copyright"
 gzip -9 -n -c "${ROOT_DIR}/CHANGELOG.md" > "${STAGE_DIR}/usr/share/doc/zendrop/changelog.gz"
 
 INSTALLED_KB="$(du -sk "${STAGE_DIR}/usr" | awk '{print $1}')"
@@ -39,7 +39,7 @@ Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6, libstdc++6, libqt6core6t64 | libqt6core6, libqt6gui6, libqt6widgets6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, libqt6network6, libqt6dbus6, libqt6svg6, qt6-wayland, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-effects, libssl3t64 | libssl3, libsqlite3-0, zlib1g, libx11-6, libxfixes3, libwayland-client0
-Recommends: avahi-utils, liblayershellqtinterface6, libsodium26 | libsodium23
+Recommends: avahi-utils, liblayershellqtinterface6, libsodium28 | libsodium27 | libsodium26 | libsodium23
 Maintainer: ZenDrop Maintainers <maintainers@zendrop.invalid>
 Homepage: https://github.com/zendrop-project/zendrop
 Description: Universal Linux-native nearby (TLS 1.3) and remote (Magic Wormhole) file sharing
@@ -64,7 +64,7 @@ rm -rf "${STAGE_DIR}"
 
 echo "[4/5] Creating deterministic source tarball..."
 tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
-    --exclude='./build' --exclude='./dist' --exclude='./.git' \
+    --exclude='./build*' --exclude='./dist' --exclude='./.*' \
     -czf "${DIST_DIR}/${SRC_TAR}" -C "${ROOT_DIR}" .
 
 echo "[5/5] Generating SPDX 2.3 SBOM & SHA256SUMS..."
@@ -89,8 +89,8 @@ cat > "${DIST_DIR}/${SBOM_FILE}" <<EOF
       "versionInfo": "${VERSION}",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "licenseConcluded": "Apache-2.0",
-      "licenseDeclared": "Apache-2.0",
+      "licenseConcluded": "Apache-2.0 AND MIT AND CC0-1.0",
+      "licenseDeclared": "Apache-2.0 AND MIT AND CC0-1.0",
       "checksums": [
         { "algorithm": "SHA256", "checksumValue": "${DEB_SHA}" }
       ]

@@ -1,109 +1,76 @@
 # ZenDrop
 
-**Share seamlessly.** — Native, lightweight Linux nearby (TLS 1.3 LAN) and optional remote (Magic Wormhole) file sharing with a synchronized top-center liquid-glass connection experience.
+**Share seamlessly.** — Universal, lightweight Linux nearby (TLS 1.3 LAN) and optional remote (Magic Wormhole) file sharing with a capability-adaptive frosted-glass connection experience across Wayland, X11, and headless CLI.
 
-![License](https://img.shields.io/badge/license-Apache--2.0-blue)
+- **Version:** `1.1.0` (`Protocol v1`)
+- **License:** Apache License 2.0 (`SPDX-License-Identifier: Apache-2.0`)
+- **Architectures:** `amd64` (`x86_64`) and `arm64` (`aarch64`)
 
-> **Independent Project Notice:** ZenDrop is an independent open-source Linux project. It is not affiliated with, endorsed by, or associated with Kali Linux, Offensive Security, Apple, SHAREit, Magic Wormhole maintainers, or any commercial entity. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses, public relay fair-use policies, and branding/trademark overlap findings.
-
----
-
-## Highlights
-
-- **100% Local LAN Nearby Sharing (`ZDRP` v1 — Preserved Intact):** Automatic peer discovery via Avahi mDNS/DNS-SD (`_zendrop._tcp`) with admin-scoped LAN multicast fallback (`239.255.77.88:41927`), Manual Local IP, and Authenticated QR Pairing. Zero accounts, zero telemetry.
-- **Optional Open-Source Remote Sharing (Native C++20 Magic Wormhole):**
-  - Lazily loaded (`dlopen("libsodium.so.26")`) **only** when the user initiates a Remote Send or Receive session — zero permanent background daemon, zero remote sockets when idle or in Nearby mode, zero paid infrastructure, and zero user-facing terminal commands.
-  - One-time PGP 256-word human-memorable connection codes (`<channel>-<even_word>-<odd_word>`), `SPAKE2-Symmetric` (Ed25519) balanced PAKE agreement, `HKDF-SHA256` subkey derivation, NaCl SecretBox (`XSalsa20` + `Poly1305`) authenticated encryption, **Direct P2P TCP** with **Encrypted Transit Relay** fallback, explicit recipient acceptance, and independent streaming `EVP_sha256()` verification.
-  - Fully configurable Mailbox WebSocket URL and Transit Relay endpoint (compatible with self-hosted or permitted community Magic Wormhole infrastructure).
-- **Synchronized Connection Experience & Floating Top-Center Dropdown Panel:**
-  - Precompiled GPU GLSL 2-stage separable Gaussian spatial frost (`shaders/gaussian_blur.frag`) + solitary top-center `(0.50, 0.00)` water-droplet refraction shader (`shaders/fluid_wave.frag`) preserved untouched at native 60–144 Hz VSync.
-  - **Protocol-Event-Driven Both-Endpoint Synchronization:** When the recipient enters the one-time code and PAKE authentication succeeds, **both sender and receiver** play the signature frosted-glass liquid ripple; a floating connection panel descends smoothly from entirely above the top display edge (`y < 0`) to top-center (`Easing.OutBack`, `overshoot: 0.34`), showing pending status on the sender and file preview + `Accept` / `Decline` controls on the receiver. When accepted and the authenticated Transit channel is confirmed, **both endpoints** play **one** confirmation ripple, retract the panel smoothly upward above the top edge, and **only then** stream file data. Declined, expired, unauthenticated, or failed requests never trigger confirmation animations.
-- **Regenerated Negative-Space `Z` Brand Identity:**
-  - Original geometric vector mark formed by two 180°-rotationally-symmetric connected endpoint forms carving a negative-space `'Z'` liquid-meniscus exchange channel (`io.github.zendrop.ZenDrop.svg`, dark/light variants, symbolic tray icons, and `16–512 px` `hicolor` PNGs applied across ZenDrop, Caelestia's app drawer, Thunar, and XFCE).
-- **Security-First Protocol (`ZDRP` v1):**
-  - Strict **OpenSSL 3 TLS 1.3 mutual TLS (mTLS)** with locally generated ECDSA P-256 identity keys (`0700` dir / `0600` key).
-  - SPKI SHA-256 identity pinning with anti-TOFU-overwrite protection and explicit trust revocation.
-  - RFC 8446 TLS 1.3 exporter-bound 6-digit Short Authentication String (SAS) verification code.
-  - Replay protection, per-IP request rate limiting, 45-second expiring requests, strict canonical destination containment, symlink-chain rejection, and live streaming SHA-256 integrity verification.
-- **High-Throughput Streaming & Transfer Management Engine:** 64 KiB bounded chunk streaming (`265–363 MiB/s` measured NVMe encrypted streaming across `100 MiB`–`5 GiB` single-file payloads with constant `~35.5 MiB` `O(1)` sender `VmHWM` and `964.5 files/s` across `3,200+` small files + nested empty subdirectories), `maxConcurrentTransfers` (`1..4`) outgoing transfer queue, live `Pause` / `Resume` / `Cancel` / `Retry`, verified `.part` prefix-SHA256 reconnect resume (strictly pinned to `peerDeviceId` + 64-hex SPKI `peerFingerprint`), explicit text & one-shot clipboard sharing (never monitoring clipboard), multi-recipient fan-out, and safe conflict handling (`keep_both`, `skip`, and explicit-confirmation `replace`).
-- **Event-Driven Connection Reliability:** Zero-polling Linux `NETLINK_ROUTE` (`AF_NETLINK`) interface change detection for automatic multicast/Avahi re-bind across Wi-Fi/Ethernet switches, `org.freedesktop.login1.Manager` `PrepareForSleep` D-Bus sleep/resume recovery, bounded `12 s` connect timeouts, and Direct P2P -> Encrypted Relay fallback.
-- **Native Desktop & Complete Headless CLI Parity:** Single lightweight binary (`21.22 MiB` X11 / `24.69 MiB` Wayland background receiver PSS; `66.00 MiB` GUI open PSS; `0` processes when disabled) providing GUI, pure headless `QCoreApplication` CLI (`discover`, `devices`, `send`, `receive`, `remote send`, `remote receive`, `pair`, `trust`, `transfers`, `pause`, `resume`, `cancel`, `retry`, `history`, `settings`, `status`), XDG `.desktop` launcher, optional system tray background receiving, and reversible Thunar right-click `"Send Nearby with ZenDrop"` action.
+> **Independent Project Notice:** ZenDrop is an independent open-source Linux project. It is not affiliated with, endorsed by, or associated with Kali Linux, Offensive Security, Debian, Canonical, Apple Inc., SHAREit, Zendrop LLC (`zendrop.com`), Magic Wormhole maintainers, or any commercial entity. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party dependency licenses, public relay fair-use policies, and project naming/trademark review findings.
 
 ---
 
-## Target Platforms (`v1.1.0`)
+## Feature Overview
 
-| Platform | Display Server | Overlay Mechanism | Status |
-| :--- | :--- | :--- | :--- |
-| **Kali Linux — Hyprland / Caelestia** | Wayland | `zwlr_layer_shell_v1` Overlay + Caelestia palette | Live hardware verified (`144 Hz`, `24.69 MiB` bg PSS) |
-| **Kali Linux — XFCE (`xfwm4`)** | X11 | Composited ARGB + `XFixes` click-through / fallback | Verified in isolated `Xvfb`/`xfwm4` (`21.22 MiB` bg PSS; physical 2-machine WAN/LAN test pending) |
-| **Other Linux (Debian, Ubuntu, Arch, Fedora)** | X11 / Wayland | Runtime capability detection (no hardcoded distro locks) | Designed for portability; universal desktop review follows Stage 5 |
+- **Mutually Authenticated Local LAN Sharing (`ZDRP` v1):** Automatic mDNS/DNS-SD (`_zendrop._tcp`) and LAN UDP multicast discovery, OpenSSL 3+ **TLS 1.3 mutual authentication**, ECDSA P-256 SPKI SHA-256 fingerprint pinning, RFC 8446 6-digit Short Authentication String (SAS) confirmation, and QR URI pairing (`zendrop://pair/v1`).
+- **Optional Open-Source Remote Sharing (Magic Wormhole):** Native C++20 wire-compatible Magic Wormhole engine (`SPAKE2-Ed25519` + `HKDF-SHA256` + `XSalsa20-Poly1305` NaCl SecretBox) loaded lazily via `dlopen("libsodium.so.*")` only when Remote mode is used. Supports one-time PGP word codes, **Direct P2P TCP** where network/NAT topology allows, **Encrypted Transit Relay** fallback, explicit recipient consent, and self-hosted mailbox/transit servers.
+- **Universal 12-Desktop + Headless CLI Architecture:** One shared `/usr/bin/zendrop` binary and lazy `libzendrop_ui.so` UI module adapting at runtime across **Xfce, Hyprland, KDE Plasma, GNOME, i3, Sway, MATE, LXDE, LXQt, Cinnamon, Enlightenment, COSMIC**, and **Headless Linux CLI** (`~15.3 MiB` CLI PSS, `~20.5–27.7 MiB` background receiver PSS, `0` processes when disabled).
+- **Three Honest Capability-Based Visual Tiers:**
+  - **Tier A:** Event-scoped frosted desktop snapshot + single top-center `(0.50, 0.00)` refractive water ripple + floating 26 px frosted-glass request panel (`Hyprland`, `Sway`, `Labwc`, composited X11).
+  - **Tier B:** Top-center floating frosted-glass request panel with native compositor blur where advertised (`KDE Plasma Wayland`, `COSMIC`) — zero fake fullscreen refraction.
+  - **Tier C:** Native `org.freedesktop.Notifications` banner + accessible in-application consent dialog (`GNOME Wayland`, uncomposited X11).
+- **Nine File-Manager Context-Menu Integrations (`"Share with ZenDrop"`):** Idempotent, reversible support for **Thunar, Dolphin, Nautilus, Caja, Nemo, PCManFM, PCManFM-Qt, COSMIC Files**, and **Enlightenment File Manager** (`zendrop integrate install --fm auto`).
+- **Privacy-First Installation Lifecycle:** Installing ZenDrop opens **zero** network ports, creates **zero** background daemons, and requires **zero** accounts. First-launch onboarding completes locally before any network listener is bound.
+
+---
+
+## Supported Distributions & Desktops (`v1.1.0`)
+
+| Distribution | Tested Release | Architectures | Native Package | Verification Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Kali Linux** | Rolling (`2026.4`) | `amd64`, `arm64` | `.deb` (`1.1.0-1kali1`) | Verified (Host `amd64` + Clean Chroot/Container `amd64`/`arm64`) |
+| **Debian Stable** | `13` (`trixie`) | `amd64`, `arm64` | `.deb` (`1.1.0-1~deb13u1`) | Verified (Clean `trixie` `amd64` & `arm64` builds + install) |
+| **Ubuntu LTS** | `26.04.1 LTS` (`resolute`) | `amd64`, `arm64` | `.deb` (`1.1.0-1ubuntu1~26.04.1`) | Verified (Clean `resolute` `amd64` & `arm64` builds + install) |
+| **Arch Linux** | Rolling | `x86_64` (`aarch64` spec) | `PKGBUILD` / `.pkg.tar.zst` | Verified (Clean `makepkg` build + `pacman -U` install) |
+| **Fedora Linux** | `42` & `45` | `x86_64` (`aarch64` spec) | `.rpm` (`1.1.0-1.fc*`) | Verified (Clean `rpmbuild` + `dnf install` verification) |
+
+*(Requires `Qt >= 6.5` and `OpenSSL >= 3.0`. Legacy releases shipping Qt 6.4 such as Debian 12 `bookworm` or Ubuntu 24.04 `noble` are below the minimum Qt 6.5 baseline.)*
 
 ---
 
 ## Quick Start
 
-### Install from `.deb` Package (Kali / Debian amd64)
-
 ```bash
-sudo apt install ./dist/zendrop_1.1.0_amd64.deb
-```
+# Debian / Kali / Ubuntu LTS (via configured APT repository or local .deb)
+sudo apt install zendrop
 
-### Build from Source
+# Launch desktop GUI (accessible first-launch onboarding on initial run)
+zendrop
 
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure
-./build/zendrop
-```
-
-See [docs/BUILDING.md](docs/BUILDING.md) for full dependencies and reproducible packaging instructions.
-
-### CLI Examples
-
-```bash
+# Verify CLI & environment tier
 zendrop --version
-zendrop status --json
-zendrop discover --timeout 4
-zendrop receive --auto-accept-trusted
-zendrop send --to 192.168.1.25:43210 --to 192.168.1.42:53317 -- ./report.pdf ./photos/
-zendrop send --to 192.168.1.25:43210 --text "Deployment checksum OK"
-zendrop send --to 192.168.1.25:43210 --clipboard
-zendrop remote send -- ./archive.tar.zst
-zendrop remote receive 7-guitarist-revenge
-zendrop pair --qr
-zendrop trust rename <device-id> "Studio Workstation"
-zendrop trust revoke <device-id>
-zendrop transfers --json
-zendrop pause <transfer-id>
-zendrop resume <transfer-id>
-zendrop retry <transfer-id>
-zendrop history --filter remote --search archive
-```
+zendrop --help
+zendrop status
 
-### Optional Thunar Right-Click Action
-
-```bash
-/usr/share/zendrop/thunar/install-thunar-action.sh
-# Reversible removal (preserves all other custom actions):
-/usr/share/zendrop/thunar/uninstall-thunar-action.sh
+# Enable "Share with ZenDrop" context menus for installed file managers
+zendrop integrate install --fm auto
 ```
 
 ---
 
-## Documentation
+## Documentation Index
 
+- [Installation, Signed APT Setup & Uninstallation Guide](docs/INSTALLATION.md)
+- [User Guide (Nearby, Remote, QR Pairing, Relay Limits & Accessibility)](docs/USER_GUIDE.md)
+- [CLI Command Reference (`zendrop(1)`)](docs/CLI_REFERENCE.md)
+- [Troubleshooting Guide](docs/TROUBLESHOOTING.md)
+- [Developer Build & Multi-Distro Packaging Guide](docs/BUILDING.md)
 - [Architecture & Design Decisions](docs/ARCHITECTURE.md)
 - [Wire Protocol & Cryptography Specification](docs/PROTOCOL.md)
-- [Threat Model & Security Controls](docs/THREAT_MODEL.md)
-- [User Guide & Privacy Model](docs/USER_GUIDE.md)
-- [Building & Packaging Guide](docs/BUILDING.md)
-- [Privacy Policy](PRIVACY.md)
-- [Security Policy & Disclosure](SECURITY.md)
-- [Release Notes (v1.0.0)](RELEASE_NOTES.md)
-- [Changelog](CHANGELOG.md)
-- [Third-Party Notices & Branding Review](THIRD_PARTY_NOTICES.md)
+- [STRIDE Threat Model & Security Controls](docs/THREAT_MODEL.md)
+- [Official Repository Submission Readiness & Hosting Evaluation](docs/REPOSITORY_SUBMISSION.md)
+- [Privacy Policy](PRIVACY.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+- [Third-Party Notices & Brand Conflict Review](THIRD_PARTY_NOTICES.md) · [Changelog](CHANGELOG.md) · [Release Notes](RELEASE_NOTES.md)
 
 ---
 

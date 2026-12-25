@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+# Default to bounded 2-worker builds when parallel=N is not set in DEB_BUILD_OPTIONS
+ifeq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+export DEB_BUILD_OPTIONS += parallel=2
+endif
+
+%:
+	dh $@ --buildsystem=cmake+ninja
+
+override_dh_auto_configure:
+	dh_auto_configure -- \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=/usr
+
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp
+
+override_dh_makeshlibs:
+	dh_makeshlibs -X/zendrop/

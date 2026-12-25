@@ -12,11 +12,11 @@ import sys
 import tempfile
 import time
 
-REPO = "/home/kali/Projects/ZenDrop"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = f"{REPO}/build/zendrop"
 DURATION_MIN = float(sys.argv[1]) if len(sys.argv) > 1 else 120.0
 INTERVAL_SEC = float(sys.argv[2]) if len(sys.argv) > 2 else 180.0
-OUT_JSON = sys.argv[3] if len(sys.argv) > 3 else "/home/kali/.gemini/antigravity/brain/11e47141-538f-4ee3-8611-7f544e71f9f6/scratch/soak_2h_results.json"
+OUT_JSON = sys.argv[3] if len(sys.argv) > 3 else os.path.join(tempfile.gettempdir(), "soak_2h_results.json")
 CLK_TCK = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
 
 
@@ -105,7 +105,7 @@ def gpu_and_desktop_health(qs_pid):
 
     qs = proc_stats(qs_pid)
     pw_alive = find_pid_by_comm("pipewire") > 0
-    bt_alive = os.path.exists("/home/kali/.local/bin/caelestia-bt-devices")
+    bt_alive = shutil.which("caelestia-bt-devices") is not None
 
     return {
         "amd_igpu_busy_pct": amd_busy,

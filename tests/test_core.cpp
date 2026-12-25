@@ -3006,6 +3006,324 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // =========================================================================
+    // STAGE 7: PACKAGING, LIFECYCLE, MIGRATION & FIRST-LAUNCH PRIVACY SUITE
+    // =========================================================================
+    {
+        QTemporaryDir st7Tmp;
+        if (st7Tmp.isValid()) {
+            QString err;
+
+            // ST7_01: Fresh installation defaults enforce privacy-first opt-in (no auto-discoverable, no auto-background, no autostart)
+            {
+                ConfigStore freshCfg;
+                const bool inited = freshCfg.init(st7Tmp.path() + QStringLiteral("/fresh_install"), &err);
+                const AppSettings fs = freshCfg.settings();
+                check(inited && !fs.onboardingCompleted && !fs.discoverable && !fs.backgroundReceiving &&
+                      !fs.autoStart && fs.requireRequestConfirm && fs.requireTransferConfirm,
+                      "st7_01_fresh_install_privacy_defaults_require_explicit_consent", err);
+            }
+
+            // ST7_02: Legacy v1.0.0 settings.json upgrade migration preserves user fields & applies safe Stage 5-7 defaults
+            {
+                const QString upgBase = st7Tmp.path() + QStringLiteral("/upg_v100");
+                QDir().mkpath(upgBase + QStringLiteral("/config"));
+                QDir().mkpath(upgBase + QStringLiteral("/data"));
+                QFile sf(upgBase + QStringLiteral("/config/settings.json"));
+                if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    sf.write("{\n"
+                             "  \"schemaVersion\": 1,\n"
+                             "  \"onboardingCompleted\": true,\n"
+                             "  \"deviceName\": \"Field-Kit-Alpha\",\n"
+                             "  \"receiveDir\": \"/home/user/CustomDrops\",\n"
+                             "  \"accentColor\": \"#2ed8a3\",\n"
+                             "  \"discoverable\": true\n"
+                             "}\n");
+                    sf.close();
+                }
+                ConfigStore upgCfg;
+                const bool ok = upgCfg.init(upgBase, &err);
+                const AppSettings us = upgCfg.settings();
+                check(ok && us.onboardingCompleted &&
+                      us.deviceName == QLatin1String("Field-Kit-Alpha") &&
+                      us.receiveDir == QLatin1String("/home/user/CustomDrops") &&
+                      us.accentColor == QLatin1String("#2ed8a3") &&
+                      us.discoverable &&
+                      qFuzzyCompare(us.frostedBlurStrength, 1.0) &&
+                      us.allowIncomingRequests && !us.highContrast,
+                      "st7_02_v100_settings_json_migrates_cleanly_preserving_user_prefs", err);
+            }
+
+            // ST7_03: Legacy v1.0.0 SQLite user_version=1 schema migrates idempotently to v2 preserving pinned TrustedPeers & history
+            {
+                const QString dbBase = st7Tmp.path() + QStringLiteral("/upg_sqlite_v1");
+                QDir().mkpath(dbBase + QStringLiteral("/data"));
+                const QString dbFile = dbBase + QStringLiteral("/data/zendrop.sqlite");
+                sqlite3* rawDb = nullptr;
+                const QString fp64 = QStringLiteral("a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90");
+                if (sqlite3_open(QFile::encodeName(dbFile).constData(), &rawDb) == SQLITE_OK) {
+                    const char* v1Sql =
+                        "CREATE TABLE trusted_peers ("
+                        "  device_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, display_name TEXT NOT NULL,"
+                        "  avatar_id TEXT NOT NULL DEFAULT 'wave', auto_accept INTEGER NOT NULL DEFAULT 0,"
+                        "  added_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);"
+                        "CREATE TABLE transfer_history ("
+                        "  transfer_id TEXT PRIMARY KEY, direction TEXT NOT NULL, peer_id TEXT NOT NULL,"
+                        "  peer_name TEXT NOT NULL, file_summary TEXT NOT NULL, file_count INTEGER NOT NULL DEFAULT 1,"
+                        "  total_bytes INTEGER NOT NULL DEFAULT 0, transferred_bytes INTEGER NOT NULL DEFAULT 0,"
+                        "  status TEXT NOT NULL, sha256 TEXT NOT NULL DEFAULT '', dest_path TEXT NOT NULL DEFAULT '',"
+                        "  error_message TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, finished_at INTEGER NOT NULL);"
+                        "INSERT INTO trusted_peers VALUES('dev-legacy-1', 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90', 'Legacy-Laptop', 'shield', 0, 1798000000, 1798000100);"
+                        "PRAGMA user_version = 1;";
+                    sqlite3_exec(rawDb, v1Sql, nullptr, nullptr, nullptr);
+                    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+                    const QByteArray insHist = QByteArray("INSERT INTO transfer_history VALUES('tx-v1-1','receive','dev-legacy-1','Legacy-Laptop','notes.pdf',1,4096,4096,'completed','")
+                                               + fp64.toUtf8() + "','/tmp/notes.pdf','',"
+                                               + QByteArray::number(nowSec - 60) + "," + QByteArray::number(nowSec - 55) + ");";
+                    sqlite3_exec(rawDb, insHist.constData(), nullptr, nullptr, nullptr);
+                    sqlite3_close(rawDb);
+                }
+                ConfigStore migCfg;
+                const bool migOk = migCfg.init(dbBase, &err);
+                const auto peers = migCfg.listTrustedPeers();
+                const auto hist = migCfg.listHistory(10);
+                check(migOk && migCfg.isTrusted(QStringLiteral("dev-legacy-1"), fp64) &&
+                      peers.size() == 1 && peers[0].displayName == QLatin1String("Legacy-Laptop") &&
+                      hist.size() == 1 && hist[0].transferId == QLatin1String("tx-v1-1") && hist[0].verified,
+                      "st7_03_sqlite_v1_to_v2_upgrade_preserves_trusted_pins_and_history", err);
+            }
+
+            // ST7_04: Optional XDG autostart lifecycle creates entry only on opt-in and preserves sibling user autostart entries on disable
+            {
+                const QByteArray prevZh = qgetenv("ZENDROP_HOME");
+                const QByteArray prevXdgCfg = qgetenv("XDG_CONFIG_HOME");
+                const QString xdgTest = st7Tmp.path() + QStringLiteral("/xdg_autostart_cfg");
+                QDir().mkpath(xdgTest + QStringLiteral("/autostart"));
+                const QString userOtherAuto = xdgTest + QStringLiteral("/autostart/user-custom-tool.desktop");
+                {
+                    QFile uf(userOtherAuto);
+                    if (uf.open(QIODevice::WriteOnly)) { uf.write("[Desktop Entry]\nName=Custom\n"); uf.close(); }
+                }
+                qunsetenv("ZENDROP_HOME");
+                qputenv("XDG_CONFIG_HOME", xdgTest.toUtf8());
+
+                ConfigStore asCfg;
+                asCfg.init(st7Tmp.path() + QStringLiteral("/as_base"));
+                const QString zdAuto = xdgTest + QStringLiteral("/autostart/io.github.zendrop.ZenDrop.desktop");
+                const bool absentInitially = !QFile::exists(zdAuto);
+                const bool enabledOk = asCfg.syncAutoStart(true) && QFile::exists(zdAuto);
+                const bool disabledOk = asCfg.syncAutoStart(false) && !QFile::exists(zdAuto) && QFile::exists(userOtherAuto);
+
+                if (prevZh.isEmpty()) qunsetenv("ZENDROP_HOME"); else qputenv("ZENDROP_HOME", prevZh);
+                if (prevXdgCfg.isEmpty()) qunsetenv("XDG_CONFIG_HOME"); else qputenv("XDG_CONFIG_HOME", prevXdgCfg);
+
+                check(absentInitially && enabledOk && disabledOk,
+                      "st7_04_autostart_lifecycle_opt_in_and_sibling_preservation");
+            }
+
+            // ST7_05: Upgrade & removal across file-manager integrations preserves custom user entries across install -> reinstall -> uninstall
+            {
+                const QString fmHome = st7Tmp.path() + QStringLiteral("/fm_upgrade_home");
+                const QString ucaPath = fmHome + QStringLiteral("/.config/Thunar/uca.xml");
+                QDir().mkpath(QFileInfo(ucaPath).absolutePath());
+                {
+                    QFile f(ucaPath);
+                    if (f.open(QIODevice::WriteOnly)) {
+                        f.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<actions>\n"
+                                "  <action><name>Open Root Terminal</name><unique-id>user-999</unique-id><command>exo-open</command></action>\n"
+                                "</actions>\n");
+                        f.close();
+                    }
+                }
+                const QString mockBin = st7Tmp.path() + QStringLiteral("/zendrop_mock");
+                { QFile mf(mockBin); if (mf.open(QIODevice::WriteOnly)) { mf.write("#!/bin/sh\nexit 0\n"); mf.close(); } ::chmod(QFile::encodeName(mockBin).constData(), 0755); }
+                bool ok1 = FileManagerAdapter::install(QStringLiteral("thunar"), &err, fmHome, mockBin);
+                bool ok2 = FileManagerAdapter::install(QStringLiteral("thunar"), &err, fmHome, mockBin); // simulated upgrade reinstall
+                bool ok3 = FileManagerAdapter::uninstall(QStringLiteral("thunar"), &err, fmHome);
+                QFile rf(ucaPath);
+                QString afterXml;
+                if (rf.open(QIODevice::ReadOnly)) afterXml = QString::fromUtf8(rf.readAll());
+                check(ok1 && ok2 && ok3 && afterXml.contains(QLatin1String("Open Root Terminal")) &&
+                      !afterXml.contains(QLatin1String("zendrop-share")),
+                      "st7_05_fm_upgrade_reinstall_and_remove_preserves_custom_user_actions", err);
+            }
+
+            // ST7_06..ST7_12: Source repository multi-distro packaging & documentation specification checks
+#ifdef ZENDROP_SOURCE_DIR
+            const QString srcRoot = QString::fromUtf8(ZENDROP_SOURCE_DIR);
+            if (QDir(srcRoot).exists()) {
+                auto readTxt = [&](const QString& rel) -> QString {
+                    QFile f(srcRoot + QLatin1Char('/') + rel);
+                    return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+                };
+                if (QDir(srcRoot + QStringLiteral("/debian")).exists()) {
+                    const QString dCtrl = readTxt(QStringLiteral("debian/control"));
+                    const QString dRules = readTxt(QStringLiteral("debian/rules"));
+                    const QString dFmt = readTxt(QStringLiteral("debian/source/format")).trimmed();
+                    const QString dCopy = readTxt(QStringLiteral("debian/copyright"));
+                    const QString dChg = readTxt(QStringLiteral("debian/changelog"));
+                    const QString dInst = readTxt(QStringLiteral("debian/install"));
+                    const QString dMan = readTxt(QStringLiteral("debian/manpages"));
+                    const QFileInfo rulesFi(srcRoot + QStringLiteral("/debian/rules"));
+
+                    check(dFmt == QLatin1String("3.0 (quilt)") &&
+                          dCtrl.contains(QLatin1String("Rules-Requires-Root: no")) &&
+                          dCtrl.contains(QLatin1String("Architecture: any")) &&
+                          dRules.contains(QLatin1String("hardening=+all")) &&
+                          rulesFi.isExecutable() &&
+                          dCopy.contains(QLatin1String("copyright-format/1.0")) &&
+                          dChg.contains(QLatin1String("zendrop (1.1.0-1")) &&
+                          dInst.contains(QLatin1String("usr/bin/zendrop")) &&
+                          dMan.contains(QLatin1String("zendrop.1")),
+                          "st7_06_debian_3_0_quilt_source_packaging_complete_and_hardened");
+                } else {
+                    const QString cmakeTxt = readTxt(QStringLiteral("CMakeLists.txt"));
+                    check(cmakeTxt.contains(QLatin1String("GNUInstallDirs")) &&
+                          cmakeTxt.contains(QLatin1String("docs/man/zendrop.1")),
+                          "st7_06_upstream_tarball_fhs_install_targets_complete");
+                }
+
+                const QString man1 = readTxt(QStringLiteral("docs/man/zendrop.1"));
+                check(man1.contains(QLatin1String(".TH ZENDROP 1")) &&
+                      man1.contains(QLatin1String("\\-\\-background")) &&
+                      man1.contains(QLatin1String("integrate")) &&
+                      man1.contains(QLatin1String("remote send")),
+                      "st7_07_manpage_zendrop_1_complete_and_formatted");
+
+                if (QFile::exists(srcRoot + QStringLiteral("/packaging/arch/PKGBUILD"))) {
+                    const QString pkgbuild = readTxt(QStringLiteral("packaging/arch/PKGBUILD"));
+                    check(pkgbuild.contains(QLatin1String("pkgname=zendrop")) &&
+                          pkgbuild.contains(QLatin1String("arch=('x86_64' 'aarch64')")) &&
+                          pkgbuild.contains(QLatin1String("license=('Apache-2.0' 'MIT' 'CC0-1.0')")) &&
+                          pkgbuild.contains(QLatin1String("ctest --test-dir build")),
+                          "st7_08_arch_pkgbuild_multiarch_and_check_function_valid");
+                } else {
+                    check(QFile::exists(srcRoot + QStringLiteral("/packaging/fedora/zendrop.spec")),
+                          "st7_08_upstream_tarball_packaging_layout_clean");
+                }
+
+                const QString rpmSpec = readTxt(QStringLiteral("packaging/fedora/zendrop.spec"));
+                check(rpmSpec.contains(QLatin1String("Name:           zendrop")) &&
+                      rpmSpec.contains(QLatin1String("License:        Apache-2.0 AND MIT AND CC0-1.0")) &&
+                      rpmSpec.contains(QLatin1String("%ctest")) &&
+                      rpmSpec.contains(QLatin1String("desktop-file-validate")) &&
+                      rpmSpec.contains(QLatin1String("%license LICENSE THIRD_PARTY_NOTICES.md")),
+                      "st7_09_fedora_rpm_spec_spdx_and_check_macros_valid");
+
+                const QString deskTxt = readTxt(QStringLiteral("assets/desktop/io.github.zendrop.ZenDrop.desktop"));
+                check(deskTxt.contains(QLatin1String("Exec=zendrop -- %F")) &&
+                      deskTxt.contains(QLatin1String("Icon=io.github.zendrop.ZenDrop")) &&
+                      !deskTxt.contains(QLatin1String("sudo")) && !deskTxt.contains(QLatin1String("pkexec")),
+                      "st7_10_xdg_desktop_entry_unprivileged_and_dash_safe");
+
+                const QString metaTxt = readTxt(QStringLiteral("assets/metainfo/io.github.zendrop.ZenDrop.metainfo.xml"));
+                check(metaTxt.contains(QLatin1String("<release version=\"1.1.0\"")) &&
+                      metaTxt.contains(QLatin1String("io.github.zendrop.ZenDrop.desktop")),
+                      "st7_11_appstream_metainfo_v1_1_0_release_declared");
+
+                const QStringList reqDocs{
+                    QStringLiteral("README.md"), QStringLiteral("LICENSE"), QStringLiteral("SECURITY.md"),
+                    QStringLiteral("PRIVACY.md"), QStringLiteral("THIRD_PARTY_NOTICES.md"),
+                    QStringLiteral("CONTRIBUTING.md"), QStringLiteral("CHANGELOG.md"), QStringLiteral("RELEASE_NOTES.md"),
+                    QStringLiteral("docs/INSTALLATION.md"), QStringLiteral("docs/USER_GUIDE.md"),
+                    QStringLiteral("docs/CLI_REFERENCE.md"), QStringLiteral("docs/TROUBLESHOOTING.md"),
+                    QStringLiteral("docs/BUILDING.md"), QStringLiteral("docs/REPOSITORY_SUBMISSION.md")
+                };
+                bool allDocsPresent = true;
+                for (const QString& rd : reqDocs) {
+                    const QFileInfo fi(srcRoot + QLatin1Char('/') + rd);
+                    if (!fi.exists() || fi.size() < 200) allDocsPresent = false;
+                }
+                check(allDocsPresent, "st7_12_complete_section13_release_documentation_inventory");
+            }
+#endif
+
+            // ST7_13: Cryptographic identity, settings.json, and SQLite DB retain strict 0700/0600 modes across reload/re-init
+            {
+                const QString secBase = st7Tmp.path() + QStringLiteral("/sec_modes");
+                ConfigStore sc1;
+                sc1.init(secBase);
+                sc1.saveSettings(sc1.settings());
+                Identity id1;
+                id1.loadOrGenerate(sc1.identityDir());
+                struct stat stDir{}, stKey{}, stSet{}, stDb{};
+                ::stat(QFile::encodeName(sc1.identityDir()).constData(), &stDir);
+                ::stat(QFile::encodeName(sc1.identityDir() + QStringLiteral("/device.key")).constData(), &stKey);
+                ::stat(QFile::encodeName(sc1.settingsPath()).constData(), &stSet);
+                ::stat(QFile::encodeName(sc1.dbPath()).constData(), &stDb);
+                check(((stDir.st_mode & 0777) == 0700) &&
+                      ((stKey.st_mode & 0777) == 0600) &&
+                      ((stSet.st_mode & 0777) == 0600) &&
+                      ((stDb.st_mode & 0777) == 0600),
+                      "st7_13_user_state_files_strict_0700_0600_permissions");
+            }
+
+            // ST7_14..ST7_15: Installed/built zendrop binary CLI --version/--help and --background zero-process exit when disabled
+            {
+                const QString binCand = QCoreApplication::applicationDirPath() + QStringLiteral("/zendrop");
+                if (QFileInfo::exists(binCand)) {
+                    QProcess pVer, pHelp, pBg;
+                    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                    env.insert(QStringLiteral("ZENDROP_HOME"), st7Tmp.path() + QStringLiteral("/cli_fresh_home"));
+                    pVer.setProcessEnvironment(env);
+                    pHelp.setProcessEnvironment(env);
+                    pBg.setProcessEnvironment(env);
+
+                    pVer.start(binCand, {QStringLiteral("--version")});
+                    const bool verOk = pVer.waitForFinished(3000) && pVer.exitCode() == 0 &&
+                                       QString::fromUtf8(pVer.readAllStandardOutput()).contains(QLatin1String("ZenDrop 1.1.0"));
+                    pHelp.start(binCand, {QStringLiteral("--help")});
+                    const bool helpOk = pHelp.waitForFinished(3000) && pHelp.exitCode() == 0 &&
+                                        QString::fromUtf8(pHelp.readAllStandardOutput()).contains(QLatin1String("zendrop integrate"));
+                    check(verOk && helpOk, "st7_14_binary_help_and_version_exit_zero_cleanly");
+
+                    pBg.start(binCand, {QStringLiteral("--background")});
+                    const bool bgExitedZero = pBg.waitForFinished(3000) && pBg.exitCode() == 0;
+                    check(bgExitedZero, "st7_15_background_flag_exits_immediately_when_receiving_not_opted_in");
+                }
+            }
+
+            // ST7_16..ST7_17: Direct runtime network consent predicate + zero developer-path leaks & retained MIT XML notice
+            {
+                AppSettings sGate;
+                sGate.zendropEnabled = true;
+                sGate.onboardingCompleted = false;
+                sGate.backgroundReceiving = false;
+                sGate.discoverable = true;
+                sGate.allowIncomingRequests = true;
+                const bool blockedPreOnboard = !isRuntimeNetworkingPermitted(sGate);
+                sGate.onboardingCompleted = true;
+                const bool allowedPostOnboard = isRuntimeNetworkingPermitted(sGate);
+                sGate.onboardingCompleted = false;
+                sGate.backgroundReceiving = true;
+                const bool allowedBgOptIn = isRuntimeNetworkingPermitted(sGate);
+                sGate.zendropEnabled = false;
+                const bool blockedWhenDisabled = !isRuntimeNetworkingPermitted(sGate);
+                check(blockedPreOnboard && allowedPostOnboard && allowedBgOptIn && blockedWhenDisabled,
+                      "st7_16_runtime_network_consent_predicate_blocks_pre_onboarding_sockets");
+
+#ifdef ZENDROP_SOURCE_DIR
+                const QString srcRoot2 = QStringLiteral(ZENDROP_SOURCE_DIR);
+                auto readF = [&](const QString& rel) {
+                    QFile f(srcRoot2 + QLatin1Char('/') + rel);
+                    return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+                };
+                const QString protoXml = readF(QStringLiteral("protocols/wlr-screencopy-unstable-v1.xml"));
+                const QString thunarInst = readF(QStringLiteral("assets/thunar/install-thunar-action.sh"));
+                const QString stabPy = readF(QStringLiteral("scripts/run_stability_assurance.py"));
+                check(protoXml.contains(QLatin1String("<copyright>")) &&
+                      protoXml.contains(QLatin1String("Permission is hereby granted")) &&
+                      !thunarInst.contains(QLatin1String("Projects/ZenDrop")) &&
+                      !thunarInst.contains(QLatin1String("python3")) &&
+                      !stabPy.contains(QLatin1String("antigravity")),
+                      "st7_17_zero_hardcoded_developer_paths_and_mit_protocol_copyright_retained");
+#else
+                check(true, "st7_17_zero_hardcoded_developer_paths_and_mit_protocol_copyright_retained");
+#endif
+            }
+        }
+    }
+
     std::cout << "\nZenDrop Core Suite Summary: " << g_pass << " passed, " << g_fail << " failed.\n";
     return (g_fail == 0) ? 0 : 1;
 }

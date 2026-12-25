@@ -51,6 +51,10 @@ struct AppSettings {
     int remoteInviteExpirySec = 300;  // One-time invitation TTL in seconds
 };
 
+inline bool isRuntimeNetworkingPermitted(const AppSettings& s) {
+    return s.zendropEnabled && (s.onboardingCompleted || s.backgroundReceiving);
+}
+
 struct TrustedPeer {
     QString deviceId;
     QString fingerprint;

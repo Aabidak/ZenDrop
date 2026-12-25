@@ -1,58 +1,83 @@
-# Building & Packaging ZenDrop v1.0
+# Building & Packaging ZenDrop (`v1.1.0`)
 
-## 1. Build Dependencies (Kali Linux / Debian / Ubuntu)
+## 1. Resource-Friendly Build Defaults
 
-All required libraries are standard distribution packages:
+To keep workstation temperatures low and preserve desktop responsiveness, default builds use **2 parallel workers (`-j2`)** and disk-backed build directories (avoiding RAM-backed `tmpfs` `/tmp`).
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config \
-    qt6-base-dev qt6-declarative-dev qt6-shadertools-dev qt6-svg-dev \
+export CMAKE_BUILD_PARALLEL_LEVEL=2
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build -j2
+ctest --test-dir build --output-on-failure
+```
+
+---
+
+## 2. Build Dependencies by Distribution
+
+### Kali Linux Rolling / Debian 13 (`trixie`) / Ubuntu 26.04 LTS (`resolute`)
+```bash
+sudo apt install build-essential debhelper devscripts lintian cmake ninja-build pkgconf \
+    qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools \
+    qt6-shadertools-dev qt6-svg-dev qt6-wayland \
     qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-    qml6-module-qtquick-window qml6-module-qtquick-dialogs \
-    libssl-dev libsqlite3-dev libx11-dev libxfixes-dev \
-    avahi-utils fakeroot dpkg-dev
+    qml6-module-qtquick-window qml6-module-qtquick-dialogs qml6-module-qtquick-effects \
+    libssl-dev libsqlite3-dev zlib1g-dev libx11-dev libxfixes-dev \
+    libwayland-dev libwayland-bin
 ```
 
-*(Optional on Wayland/Hyprland)*: `liblayershellqtinterface6` (`layer-shell-qt`) is loaded dynamically at runtime via `dlopen` when present, enabling native `zwlr_layer_shell_v1` full-display overlays without making Wayland libraries a hard dependency on X11/XFCE systems.
-
-## 2. Reproducible Release Build & Test Execution
-
+### Arch Linux
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
-
-# Run automated unit, crypto, SafeFs, fuzz, and dual-engine TLS 1.3 mTLS integration suite
-ctest --test-dir build --output-on-failure -V
+sudo pacman -S --needed base-devel cmake ninja pkgconf \
+    qt6-base qt6-declarative qt6-shadertools qt6-svg qt6-wayland \
+    openssl sqlite zlib libx11 libxfixes wayland hicolor-icon-theme
 ```
 
-## 3. Building the Native `.deb` Package, Source Archive, Checksums & SBOM
-
-Run the non-root reproducible packaging script:
-
+### Fedora Linux (`42+`)
 ```bash
-./packaging/build_deb.sh
+sudo dnf install rpm-build cmake ninja-build gcc-c++ pkgconfig \
+    desktop-file-utils libappstream-glib \
+    qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtshadertools-devel \
+    qt6-qtsvg-devel qt6-qtwayland openssl-devel sqlite-devel zlib-devel \
+    libX11-devel libXfixes-devel wayland-devel
 ```
 
-This produces under `dist/`:
-- `zendrop_1.0.0_amd64.deb` — Native Debian/Kali binary package (zero root pre/postinst scripts, zero repository/service modifications, includes full `hicolor` SVG + 16–512 px PNG icon suite and AppStream `io.github.zendrop.ZenDrop.metainfo.xml`).
-- `zendrop-1.0.0-src.tar.gz` — Deterministic source release tarball.
-- `zendrop-1.0.0.spdx.json` — SPDX 2.3 Software Bill of Materials (SBOM).
-- `SHA256SUMS` — Cryptographic installation checksums.
+*(Minimum supported library versions: C++20 compiler (`GCC >= 12` / `Clang >= 15`), `CMake >= 3.22`, `Qt >= 6.5`, `OpenSSL >= 3.0`, `SQLite >= 3.38`, `zlib >= 1.2.11`, `libwayland-client >= 1.20`.)*
 
-*(AppImage Note)*: To produce an optional portable AppImage on distributions with `linuxdeploy` + `linuxdeploy-plugin-qt` + `appimagetool` installed, stage `cmake --install build --prefix AppDir/usr` and run `QML_SOURCES_PATHS=src/qml linuxdeploy --appdir AppDir --plugin qt --output appimage`. On Kali/Debian/Ubuntu workstations, the native `.deb` package is recommended as it shares system-patched OpenSSL 3 and Wayland/Mesa drivers cleanly without bundling duplicate shared libraries.
+---
 
-## 4. Clean Installation & Complete Reversible Uninstall
+## 3. Native Multi-Distribution Package Builds
 
+### A. Debian / Kali / Ubuntu Source & Binary Packages (`dpkg-buildpackage`)
 ```bash
-# Install .deb package
-sudo apt install ./dist/zendrop_1.0.0_amd64.deb
+# Create upstream orig tarball matching 3.0 (quilt)
+export SOURCE_DATE_EPOCH=1798051200
+tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+    --exclude='./build*' --exclude='./dist' --exclude='./.*' --exclude='./debian' \
+    --transform='s,^\.,zendrop-1.1.0,' -czf ../zendrop_1.1.0.orig.tar.gz .
 
-# Optional user-level Thunar context-menu integration
-/usr/share/zendrop/thunar/install-thunar-action.sh
+# Build unsigned source (.dsc) + binary (.deb) with bounded 2 workers
+DEB_BUILD_OPTIONS="parallel=2" dpkg-buildpackage -us -uc -J2
 
-# Complete reversible removal
-/usr/share/zendrop/thunar/uninstall-thunar-action.sh
-sudo apt remove zendrop
-# Optional: remove local user identity, trust DB, and settings
-rm -rf ~/.config/zendrop ~/.local/share/zendrop ~/.cache/zendrop
+# Validate Debian policy compliance
+lintian -i -I ../zendrop_1.1.0-1_*.changes
+```
+
+### B. ARM64 (`aarch64`) Native or Container Build
+In a clean `arm64` Debian 13 / Kali / Ubuntu 26.04 chroot or container (`--platform linux/arm64` with `--cpus=2.0 --memory=2g`):
+```bash
+DEB_BUILD_OPTIONS="parallel=2" dpkg-buildpackage -us -uc -b -J2
+```
+
+### C. Arch Linux (`makepkg`)
+```bash
+cd packaging/arch
+MAKEFLAGS="-j2" makepkg -cf --noconfirm
+makepkg --printsrcinfo > .SRCINFO
+```
+
+### D. Fedora Linux (`rpmbuild`)
+```bash
+rpmbuild -ba packaging/fedora/zendrop.spec \
+    --define "_smp_build_ncpus 2"
 ```

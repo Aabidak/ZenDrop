@@ -86,6 +86,8 @@ const ZendropUiApi* loadUiPlugin(QString* errorOut = nullptr) {
         appDir + QStringLiteral("/libzendrop_ui.so"),
         QDir::cleanPath(appDir + QStringLiteral("/../") + QString::fromUtf8(ZENDROP_INSTALL_LIBDIR) + QStringLiteral("/zendrop/libzendrop_ui.so")),
         QStringLiteral("/usr/lib/x86_64-linux-gnu/zendrop/libzendrop_ui.so"),
+        QStringLiteral("/usr/lib/aarch64-linux-gnu/zendrop/libzendrop_ui.so"),
+        QStringLiteral("/usr/lib64/zendrop/libzendrop_ui.so"),
         QStringLiteral("/usr/lib/zendrop/libzendrop_ui.so")
     };
 
@@ -213,6 +215,21 @@ int main(int argc, char* argv[]) {
         }
         if (SingleInstance::sendCommand(cmd, nullptr, 250)) {
             return 0;
+        }
+    }
+
+    // Section 3 & Headless Safety: When started with --background while disabled or not opted in,
+    // exit 0 BEFORE initializing QGuiApplication/Wayland/X11/EGL (zero resident processes, works headless too!)
+    if (startInBackground && previewWaveMode < 0) {
+        QCoreApplication preApp(argc, argv);
+        preApp.setApplicationName(QStringLiteral("ZenDrop"));
+        ConfigStore preCfg;
+        QString preErr;
+        if (preCfg.init({}, &preErr)) {
+            const AppSettings ps = preCfg.settings();
+            if (!ps.zendropEnabled || !ps.backgroundReceiving) {
+                return 0;
+            }
         }
     }
 
@@ -399,7 +416,7 @@ int main(int argc, char* argv[]) {
             std::cerr << "Failed to load ZenDrop UI.\n";
             return 1;
         }
-        if (config.settings().zendropEnabled && !discovery.isBrowsing()) {
+        if (config.settings().zendropEnabled && config.settings().onboardingCompleted && !discovery.isBrowsing()) {
             discovery.startBrowsing();
         }
     }

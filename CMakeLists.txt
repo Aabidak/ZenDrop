@@ -21,7 +21,10 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS
     DBus
     Svg
 )
-find_package(OpenSSL 3.0 REQUIRED)
+find_package(OpenSSL REQUIRED)
+if(OPENSSL_VERSION VERSION_LESS "3.0")
+    message(FATAL_ERROR "ZenDrop requires OpenSSL >= 3.0 (found ${OPENSSL_VERSION})")
+endif()
 find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
@@ -47,11 +50,24 @@ add_custom_command(
 )
 
 # Compile GPU GLSL shaders (separable Gaussian frosted-glass + solitary refractive water-ripple) via Qt Shader Baker (qsb)
-find_program(QSB_EXECUTABLE
-    NAMES qsb qsb-qt6
-    HINTS /usr/lib64/qt6/bin /usr/lib/qt6/bin /usr/lib/x86_64-linux-gnu/qt6/bin /usr/libexec/qt6 /usr/bin
-    REQUIRED
-)
+find_package(Qt6 QUIET COMPONENTS ShaderTools)
+if(TARGET Qt6::qsb)
+    get_target_property(QSB_EXECUTABLE Qt6::qsb IMPORTED_LOCATION)
+endif()
+if(NOT QSB_EXECUTABLE)
+    find_program(QSB_EXECUTABLE
+        NAMES qsb qsb-qt6
+        HINTS
+            "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/qt6/bin"
+            /usr/lib/x86_64-linux-gnu/qt6/bin
+            /usr/lib/aarch64-linux-gnu/qt6/bin
+            /usr/lib64/qt6/bin
+            /usr/lib/qt6/bin
+            /usr/libexec/qt6
+            /usr/bin
+        REQUIRED
+    )
+endif()
 set(FLUID_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fluid_wave.frag")
 set(FLUID_SHADER_QSB "${CMAKE_CURRENT_BINARY_DIR}/fluid_wave.frag.qsb")
 set(BLUR_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gaussian_blur.frag")
@@ -173,6 +189,9 @@ enable_testing()
 add_executable(zendrop_tests
     tests/test_core.cpp
 )
+target_compile_definitions(zendrop_tests PRIVATE
+    ZENDROP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
 target_link_libraries(zendrop_tests PRIVATE zendrop_core)
 target_compile_options(zendrop_tests PRIVATE -Wall -Wextra)
 add_test(NAME zendrop_core_suite COMMAND zendrop_tests)
@@ -196,3 +215,8 @@ foreach(ICON_SZ IN ITEMS 16 24 32 48 64 128 256 512)
 endforeach()
 install(PROGRAMS assets/thunar/install-thunar-action.sh assets/thunar/uninstall-thunar-action.sh
         DESTINATION "${CMAKE_INSTALL_DATADIR}/zendrop/thunar")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/man/zendrop.1")
+    install(FILES docs/man/zendrop.1 DESTINATION "${CMAKE_INSTALL_MANDIR}/man1")
+endif()
+install(FILES README.md PRIVACY.md SECURITY.md THIRD_PARTY_NOTICES.md
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/zendrop")

@@ -1,0 +1,17 @@
+zendrop (1.1.0-1) unstable; urgency=medium
+
+  * Universal Linux desktop compatibility across 12 desktop environments and
+    headless Linux CLI (Tier A / Tier B / Tier C capability engine).
+  * Optional Magic Wormhole remote sharing (SPAKE2-Ed25519 + NaCl SecretBox)
+    with Direct P2P and encrypted transit relay fallback.
+  * Nine reversible native file-manager context-menu integrations.
+  * Multi-architecture AMD64 and ARM64 build support, first-launch listener
+    consent gate, and full Debian Policy 4.7.2 source packaging.
+
+ -- ZenDrop Packaging Team <packaging@zendrop.invalid>  Thu, 24 Dec 2026 23:55:00 +0530
+
+zendrop (1.0.0-1) unstable; urgency=medium
+
+  * Initial release of ZenDrop nearby TLS 1.3 file sharing for Linux desktops.
+
+ -- ZenDrop Packaging Team <packaging@zendrop.invalid>  Thu, 24 Dec 2026 04:50:00 +0530

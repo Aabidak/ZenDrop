@@ -70,9 +70,10 @@ AppController::AppController(Identity* identity,
         emit peersChanged();
     });
     connect(m_discovery, &DiscoveryService::networkInterfaceChanged, this, [this]() {
-        if (m_config->settings().zendropEnabled && !m_engine->isListening()) {
+        const AppSettings cur = m_config->settings();
+        if (cur.zendropEnabled && (cur.onboardingCompleted || cur.backgroundReceiving) && !m_engine->isListening()) {
             QString err;
-            m_engine->startListening(m_config->settings().listenPort, &err);
+            m_engine->startListening(cur.listenPort, &err);
         }
         syncTrayState();
         emit networkChanged();
@@ -437,7 +438,7 @@ void AppController::showMainWindow() {
         m_mainWindow->show();
         m_mainWindow->raise();
         m_mainWindow->requestActivate();
-        if (m_config->settings().zendropEnabled && !m_discovery->isBrowsing()) {
+        if (m_config->settings().zendropEnabled && m_config->settings().onboardingCompleted && !m_discovery->isBrowsing()) {
             m_discovery->startBrowsing();
         }
     }
@@ -482,12 +483,15 @@ void AppController::syncTrayState() {
     if (!m_sniTray && !m_legacyTrayActive)
         return;
     const AppSettings s = m_config->settings();
-    const bool canToggleVisible = s.zendropEnabled && s.allowIncomingRequests;
-    const bool nearbyVisible = s.zendropEnabled && s.discoverable && !s.hiddenTrustedOnly;
+    const bool netPermitted = isRuntimeNetworkingPermitted(s);
+    const bool canToggleVisible = netPermitted && s.allowIncomingRequests;
+    const bool nearbyVisible = netPermitted && s.discoverable && !s.hiddenTrustedOnly;
 
     QString statusLine = QStringLiteral("Status: Ready");
     if (!s.zendropEnabled) {
         statusLine = QStringLiteral("Status: Off (Network halted)");
+    } else if (!netPermitted) {
+        statusLine = QStringLiteral("Status: Complete onboarding to enable");
     } else {
         int activeCount = 0;
         const auto list = m_engine->activeTransfers();
@@ -541,6 +545,11 @@ void AppController::applyRuntimeNetworkPolicy() {
         if (!isMainWindowOpen()) {
             QTimer::singleShot(0, this, &AppController::quitApplication);
         }
+    } else if (!isRuntimeNetworkingPermitted(s)) {
+        // Section 9 Privacy Gate: Do not expose any network listener or LAN discovery socket
+        // on a fresh installation prior to explicit user onboarding / configured consent!
+        m_discovery->stopAll();
+        m_engine->stopListening();
     } else {
         if (!m_engine->isListening()) {
             QString err;

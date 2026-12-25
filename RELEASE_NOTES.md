@@ -1,59 +1,33 @@
-# ZenDrop v1.0.0 — Official Release Notes
+# ZenDrop v1.1.0-rc1 — Release Candidate Notes
 
-**Product:** ZenDrop — *Share seamlessly.*  
-**Version:** `1.0.0` (`Protocol v1`)  
-**License:** Apache License 2.0  
-**Target Platforms:** Kali Linux (Hyprland / Wayland / Caelestia & XFCE / X11) and compatible Debian-family Linux desktops
-
----
-
-## Highlights
-
-1. **Authenticated Local TLS 1.3 File & Folder Sharing**
-   - Mutual TLS 1.3 transport (`OpenSSL 3`, ECDSA P-256 certificates, RFC 8446 exporter 6-digit SAS confirmation code, and SQLite SPKI fingerprint pinning).
-   - High-throughput 64 KiB bounded streaming engine (~285–315 MiB/s verified on local loopback) with incremental EVP SHA-256 verification, verified partial-transfer resume, safe collision policies (`keep_both`, `skip`, `replace`), and strict `O_NOFOLLOW` symlink/traversal containment.
-2. **Signature Frosted Liquid-Glass Water-Ripple Transition**
-   - Precompiled Qt RHI / QSB 2-stage separable Gaussian spatial frosted-glass diffusion (`0–400 ms`) followed by a single top-center `(0.50, 0.00)` compact-support $C^3$ radial water-droplet refraction wave (`400–1700 ms`) and smooth clarity restoration (`1700–2050 ms`) synchronized to native 60–144 Hz displays.
-   - Instant safety dismissal upon user click/scroll or underlying window/workspace/monitor changes, plus zero permanent fullscreen framebuffers.
-3. **Minimalist Native Qt 6 Desktop Application, Tray, CLI & Optional Remote Sharing**
-   - Clean 6-view native Qt Quick interface (`Nearby`, `Remote`, `Send Files`, `Transfers`, `Trusted Devices`, `Settings`) with regenerated **Negative-Space `Z`** geometric brand identity, Caelestia wallpaper-adaptive theme integration, and a standalone ocean-glass dark/light palette for XFCE.
-   - Optional open-source Magic Wormhole Remote Sharing (`SPAKE2-Ed25519` + `XSalsa20-Poly1305` SecretBox, one-time PGP word codes, Direct P2P + configurable encrypted relay fallback, and synchronized both-endpoint frosted-glass ripple + floating top-center dropdown connection panel).
-   - Lightweight system tray (`Open ZenDrop`, `ZenDrop Enabled`, `Visible to Nearby Devices`, live transfer status, `Quit ZenDrop`) with lazy QML and lazy remote-backend loading.
-   - Full headless CLI (`zendrop discover`, `send`, `receive`, `status`, `history`, `trust`, `settings`) and reversible Thunar context-menu integration (`Send Nearby with ZenDrop` using safe `zendrop send -- %F` argv passing).
+- **Package / Product:** `zendrop` (`ZenDrop` — *Share seamlessly.*)
+- **Candidate Version:** `1.1.0-1` (`v1.1.0-rc1`, Wire Protocol `v1`)
+- **License:** Apache License 2.0 (`SPDX-License-Identifier: Apache-2.0`)
+- **Architectures:** `amd64` (`x86_64`) and `arm64` (`aarch64`)
+- **Publication State:** Local Stage 7 Release Candidate (not published externally)
 
 ---
 
-## Installation (Debian / Kali `.deb`)
+## 1. What's New in `v1.1.0-rc1`
 
-```bash
-sudo apt install ./dist/zendrop_1.0.0_amd64.deb
-# Verify checksum prior to installation:
-(cd dist && sha256sum -c SHA256SUMS)
-```
-
-Optional user-level Thunar context-menu integration:
-```bash
-/usr/share/zendrop/thunar/install-thunar-action.sh
-```
-
-## Uninstallation
-
-```bash
-# Optional: remove user-level Thunar custom action first
-/usr/share/zendrop/thunar/uninstall-thunar-action.sh
-
-# Remove system package (preserves user configuration, identity keys & received files)
-sudo apt remove zendrop
-```
-
-Per standard Linux/Debian policy, removing the `zendrop` package removes only ZenDrop-owned system binaries, icons, AppStream metadata, and `.desktop` entries while preserving user-received files (`~/Downloads/ZenDrop`) and user XDG state (`~/.config/zendrop`, `~/.local/share/zendrop`). To delete local ZenDrop state manually:
-```bash
-rm -rf ~/.config/zendrop ~/.local/share/zendrop ~/.cache/zendrop ~/.config/autostart/io.github.zendrop.ZenDrop.desktop
-```
+1. **Native Multi-Distro & ARM64 Packaging:**
+   - Debian `3.0 (quilt)` source & binary `.deb` packages validated across **Kali Linux Rolling**, **Debian 13 (`trixie`)**, and **Ubuntu 26.04.1 LTS (`resolute`)** for both `amd64` and `arm64`.
+   - Native **Arch Linux** (`PKGBUILD` + `.SRCINFO` -> `.pkg.tar.zst`) and **Fedora Linux** (`zendrop.spec` -> `.src.rpm` + `.x86_64.rpm`) packages, compatible with both OpenSSL 3.x and OpenSSL 4.x.
+   - Local GPG-signed multi-suite APT repository structure (`InRelease` + `zendrop-archive-keyring` package + repository-scoped DEB822 `Signed-By`).
+2. **Universal Linux Desktop & Headless CLI Support:**
+   - Validated across 12 Linux desktop environments (Xfce, Hyprland, KDE Plasma, GNOME, i3, Sway, MATE, LXDE, LXQt, Cinnamon, Enlightenment, COSMIC) and Headless Linux CLI using one shared `/usr/bin/zendrop` binary and lazy `libzendrop_ui.so` module.
+   - Nine reversible `"Share with ZenDrop"` file-manager context-menu integrations (`zendrop integrate install --fm auto`).
+3. **Nearby TLS 1.3 + Optional Magic Wormhole Remote Sharing:**
+   - Local mDNS/multicast discovery with mutual TLS 1.3, ECDSA P-256 SPKI pinning, 6-digit RFC 8446 SAS verification, QR pairing, multi-recipient fan-out, and resumable streaming transfers.
+   - Optional C++20 Magic Wormhole one-time-code remote transfers (`SPAKE2-Ed25519` + `XSalsa20-Poly1305` SecretBox) with Direct P2P and configurable Encrypted Transit Relay fallback.
+4. **Privacy-First Installation Lifecycle:**
+   - Zero post-install daemons or open ports; accessible first-launch onboarding holds all network listeners closed until explicit user consent; closing the app exits to `0` processes when background receiving is off.
 
 ---
 
-## Documented Conditions & Pre-Publication Notes
+## 2. Documented Scope & Known Limitations
 
-- **Physical Secondary Host & Hardware Matrix:** Validated live on Kali Linux Hyprland 0.57.2 / Wayland (AMD Ryzen 5 5600H, Radeon Vega iGPU, 144 Hz internal display) and inside isolated X11/XFCE composited and non-composited environments. Physical multi-machine Wi-Fi/Ethernet LAN testing and physical XFCE bare-metal sessions should be spot-checked when secondary hardware is available.
-- **Name & Trademark Notice:** Third-party commercial services named "Zendrop" exist in unrelated domains (e-commerce dropshipping at `zendrop.com` and mobile digital-wellbeing software). Perform formal Nice Class 9 trademark clearance or apply a Linux-specific project qualifier prior to commercial or distribution-repository submission.
+- **Minimum Distribution Baseline:** Requires `Qt >= 6.5` and `OpenSSL >= 3.0` (Debian 13+, Ubuntu 26.04 LTS+, Kali Rolling, Arch Linux, Fedora 42+). Legacy Qt 6.4 distributions (Debian 12, Ubuntu 24.04) are not targeted without Qt 6.5+.
+- **Remote Relay Conditions:** Direct P2P connectivity depends on NAT/firewall topology; community Magic Wormhole relays operate under volunteer fair-use policies with no guarantee of unlimited bandwidth or uptime.
+- **Physical Hardware Test Boundaries:** ARM64 runtime verification in Stage 7 was executed in user-mode QEMU `linux/arm64` containers (`native physical ARM64 performance: NOT_TESTED`), and physical two-computer multi-ISP WAN testing remains `NOT_TESTED` pending a second physical host on an independent ISP.
+- **Brand Notice:** Unrelated commercial e-commerce SaaS usage of `"Zendrop"` exists (`zendrop.com`); formal trademark clearance is not claimed (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).

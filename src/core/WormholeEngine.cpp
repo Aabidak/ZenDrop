@@ -61,7 +61,7 @@ struct SodiumApi {
 const SodiumApi& loadSodium() {
     static SodiumApi api = []() {
         SodiumApi a;
-        const char* candidates[] = {"libsodium.so.27", "libsodium.so.26", "libsodium.so.24", "libsodium.so.23", "libsodium.so", nullptr};
+        const char* candidates[] = {"libsodium.so.28", "libsodium.so.27", "libsodium.so.26", "libsodium.so.24", "libsodium.so.23", "libsodium.so", nullptr};
         for (int i = 0; candidates[i]; ++i) {
             a.handle = ::dlopen(candidates[i], RTLD_LAZY);
             if (a.handle) break;

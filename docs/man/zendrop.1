@@ -1,0 +1,133 @@
+.TH ZENDROP 1 "2026-12-24" "ZenDrop 1.1.0" "User Commands"
+.SH NAME
+zendrop \- universal Linux-native nearby (TLS 1.3) and remote (Magic Wormhole) file sharing
+.SH SYNOPSIS
+.B zendrop
+[\fB\-\-background\fR]
+[\fB\-\-tab\fR \fIN\fR]
+[\fB\-\-\fR]
+[\fIPATH\fR...]
+.br
+.B zendrop
+\fISUBCOMMAND\fR [\fIOPTIONS\fR] [\fB\-\-\fR] [\fIARGS\fR...]
+.br
+.B zendrop
+\fB\-\-help\fR | \fB\-\-version\fR
+.SH DESCRIPTION
+\fBZenDrop\fR is a lightweight, standalone Linux desktop and command-line application for
+mutually authenticated local-network file sharing over TLS 1.3 and optional one-time-code
+remote Internet transfers using the open-source Magic Wormhole protocol (SPAKE2-Ed25519 +
+XSalsa20-Poly1305 SecretBox).
+.PP
+ZenDrop requires no accounts, no mandatory cloud services, and collects zero telemetry.
+On fresh installation, ZenDrop exposes zero network listeners and zero background processes
+until the user completes first-launch onboarding or explicitly opts in via \fBzendrop receive\fR
+or \fBzendrop settings\fR.
+.SH GUI & LIFECYCLE OPTIONS
+.TP
+.B \-\-background
+Start ZenDrop in lightweight event-driven background receiving mode without initializing
+Qt Quick/QML in the resident process. Exits immediately with status 0 when background
+receiving or ZenDrop is disabled in user settings.
+.TP
+.BI \-\-tab " N"
+Open the main window directly on navigation tab \fIN\fR (0=Nearby, 1=Send Files,
+2=Transfers, 3=Trusted Devices, 4=Settings, 5=Remote).
+.TP
+.B \-\-
+POSIX end-of-options delimiter. Every argument following \fB\-\-\fR is treated strictly as a
+literal file or directory path, even if its name begins with a hyphen (\fB\-\fR).
+.TP
+.BR \-h ", " \-\-help
+Display command usage summary and exit.
+.TP
+.BR \-v ", " \-\-version
+Display ZenDrop and wire-protocol version information and exit.
+.SH HEADLESS CLI SUBCOMMANDS
+All CLI subcommands execute in pure \fBQCoreApplication\fR mode without requiring an X11
+or Wayland display server and without allocating GPU or QML resources.
+.TP
+.BR "discover " "[\fB\-\-timeout\fR \fISEC\fR] [\fB\-\-json\fR]"
+Browse the local network via mDNS (\fB_zendrop._tcp\fR) and LAN UDP multicast for active
+ZenDrop peers.
+.TP
+.BR "devices " "[\fB\-\-json\fR]"
+List currently discovered nearby ZenDrop devices.
+.TP
+.BR "send " "\fB\-\-to\fR \fIHOST:PORT\fR... [\fB\-\-qr\fR \fIURI\fR] [\fB\-\-text\fR \fISTR\fR | \fB\-\-clipboard\fR] [\fB\-\-\fR] [\fIPATHS\fR...]"
+Send files, nested folders, explicit UTF-8 text notes, or an explicit one-shot clipboard
+snapshot over mutually authenticated TLS 1.3 to one or more authorized recipients.
+Without \fB\-\-to\fR or \fB\-\-qr\fR, preloads the selected paths into the desktop GUI.
+.TP
+.BR "receive " "[\fB\-\-port\fR \fIN\fR] [\fB\-\-auto\-accept\-trusted\fR]"
+Listen in the foreground terminal for incoming TLS 1.3 transfers with explicit recipient
+confirmation and streaming SHA-256 verification.
+.TP
+.BR "remote send " "[\fB\-\-mailbox\fR \fIWS_URL\fR] [\fB\-\-relay\fR \fITCP_SPEC\fR] [\fB\-\-text\fR \fISTR\fR | \fB\-\-clipboard\fR | [\fB\-\-\fR] \fIPATHS\fR...] [\fB\-\-json\fR]"
+Create a single-use Magic Wormhole invitation code and transfer files after SPAKE2
+authentication and explicit recipient approval.
+.TP
+.BR "remote receive " "\fICODE\fR [\fB\-\-yes\fR] [\fB\-\-conflict\fR \fIkeep_both|skip|replace\fR] [\fB\-\-mailbox\fR \fIWS_URL\fR] [\fB\-\-relay\fR \fITCP_SPEC\fR] [\fB\-\-json\fR]"
+Connect using a one-time invitation code, inspect the authenticated file offer, and
+receive verified files.
+.TP
+.BR "pair " "[\fIURI\fR] [\fB\-\-qr\fR] [\fB\-\-json\fR]"
+Display a terminal UTF-8 QR code / pairing URI for this device, or pair with and pin a
+remote peer's \fBzendrop://pair/v1\fR URI.
+.TP
+.BR "trust " "[\fBlist\fR | \fBrename\fR \fIID\fR \fIALIAS\fR | \fBrevoke\fR \fIID\fR] [\fB\-\-json\fR]"
+Inspect, locally rename, or revoke pinned ECDSA P-256 SPKI peer identities.
+.TP
+.BR "transfers " "[\fB\-\-json\fR]"
+Query active, paused, and queued transfers from a running ZenDrop instance over
+authenticated local IPC.
+.TP
+.BR "pause " "\fITRANSFER_ID\fR | " "resume " "\fITRANSFER_ID\fR | " "cancel " "\fITRANSFER_ID\fR | " "retry " "\fITRANSFER_ID\fR"
+Control an in-flight, paused, queued, or interrupted transfer.
+.TP
+.BR "history " "[\fB\-\-clear\fR] [\fB\-\-filter\fR \fIall|send|receive|nearby|remote|completed|failed\fR] [\fB\-\-search\fR \fIQUERY\fR] [\fB\-\-json\fR]"
+Inspect, filter, search, or clear the local SQLite transfer history log.
+.TP
+.BR "integrate " "[\fBstatus\fR | \fBinstall\fR | \fBuninstall\fR] [\fB\-\-fm\fR \fIauto|all|ID\fR] [\fB\-\-json\fR]"
+Idempotently install, inspect, or remove the \fI"Share with ZenDrop"\fR context-menu
+action across supported file managers (\fBthunar\fR, \fBdolphin\fR, \fBnautilus\fR,
+\fBcaja\fR, \fBnemo\fR, \fBpcmanfm\fR, \fBpcmanfm-qt\fR, \fBcosmic-files\fR, \fBefm\fR)
+without modifying unrelated user actions.
+.TP
+.BR "settings " "[\fBget\fR | \fBset\fR \fIKEY\fR \fIVALUE\fR]"
+Display or update local XDG JSON settings atomically.
+.TP
+.BR "status " "[\fB\-\-json\fR]"
+Display local cryptographic short fingerprint, detected desktop environment, visual
+presentation tier (\fBTIER_A\fR, \fBTIER_B\fR, \fBTIER_C\fR, or \fBHEADLESS\fR), and
+running instance state.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/zendrop/settings.json
+Atomic user preferences file (mode \fB0600\fR).
+.TP
+.I $XDG_DATA_HOME/zendrop/identity/
+Local ECDSA P-256 private key \fIdevice.key\fR (\fB0600\fR) and self-signed X.509v3 certificate inside a
+\fB0700\fR directory.
+.TP
+.I $XDG_DATA_HOME/zendrop/zendrop.sqlite
+Local SQLite WAL database (\fB0600\fR) storing pinned trusted peer SPKI SHA-256
+fingerprints and transfer history.
+.TP
+.I ~/Downloads/ZenDrop/
+Default destination directory for received files (non-executable \fB0644\fR permissions,
+verified with SHA-256 and \fBO_NOFOLLOW\fR containment).
+.SH EXIT STATUS
+.TP
+.B 0
+Operation completed successfully.
+.TP
+.B 1
+Runtime, network, cryptographic verification, or transfer failure.
+.TP
+.B 2
+Invalid command-line arguments or peer declined connection/transfer offer.
+.SH LICENSE
+Apache License 2.0 (\fBSPDX-License-Identifier: Apache-2.0\fR).
+.SH SEE ALSO
+Full documentation in \fI/usr/share/doc/zendrop/\fR.

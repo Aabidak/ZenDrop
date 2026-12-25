@@ -167,8 +167,9 @@ def make_isolated_env(home_dir: str, rt_dir: str, x11_display: str = "", dbus_ad
 
 
 def main():
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser()
-    ap.add_argument("--binary", default="/home/kali/Projects/ZenDrop/build/zendrop")
+    ap.add_argument("--binary", default=os.path.join(repo_root, "build", "zendrop"))
     ap.add_argument("--output", required=True)
     ap.add_argument("--hours", type=float, default=0.0, help="Bounded wall-clock soak duration in hours (e.g. 4.0)")
     ap.add_argument("--accelerated-cycles", type=int, default=50, help="Transfers when --hours == 0")
@@ -182,7 +183,7 @@ def main():
 
     clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-    base_tmp = "/home/kali/.gemini/antigravity/brain/11e47141-538f-4ee3-8611-7f544e71f9f6/scratch"
+    base_tmp = os.environ.get("ZENDROP_SCRATCH_DIR", tempfile.gettempdir())
     os.makedirs(base_tmp, exist_ok=True)
     root = tempfile.mkdtemp(prefix="zd_soak_run_", dir=base_tmp)
     start_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z")

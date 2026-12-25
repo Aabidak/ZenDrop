@@ -1,45 +1,80 @@
-# Third-Party Notices, Dependency Inventory & Branding Review
+# Third-Party Notices, Dependency Inventory & Project Name Review
 
 ## 1. Runtime & Build Dependency Licence Inventory
 
-ZenDrop dynamically links against standard Debian / Kali Linux system libraries and embeds **zero** vendored proprietary code, **zero** cloud SDKs, and **zero** telemetry collectors. All system licences were verified against `/usr/share/doc/<pkg>/copyright` on the build host.
+ZenDrop dynamically links against standard distribution system libraries and embeds **zero** vendored proprietary code, **zero** cloud analytics SDKs, and **zero** telemetry collectors.
 
-| Component | Host Package / Version | Usage in ZenDrop | Verified SPDX Licence | Linking Model |
-| :--- | :--- | :--- | :--- | :--- |
-| **Qt 6** (`Core`, `Gui`, `Widgets`, `Qml`, `Quick`, `QuickControls2`, `Network`, `DBus`, `Svg`) | `6.11.2` (`libqt6*`) | Native desktop GUI, Qt Quick RHI scene graph, D-Bus, networking, SVG | `LGPL-3.0-only OR GPL-3.0-only` | Dynamic (`.so`) |
-| **OpenSSL 3** (`libssl`, `libcrypto`) | `3.6.5` (`libssl3t64`) | TLS 1.3 mutual authentication, ECDSA P-256, X.509v3, RFC 8446 SAS exporter, EVP SHA-256 | `Apache-2.0` | Dynamic (`.so`) |
-| **SQLite 3** (`libsqlite3`) | `3.54.1` (`libsqlite3-0`) | Local trusted-device SPKI pin database & transfer history (`WAL` mode) | `blessing` (Public Domain) | Dynamic (`.so`) |
-| **Wayland Client** (`libwayland-client`) | `1.24.x` (`libwayland-client0`) | Event-scoped `zwlr_screencopy_manager_v1` single-frame desktop refraction snapshot | `MIT` | Dynamic (`.so`) |
-| **wlr-screencopy protocol XML** | `wlr-protocols` | Wayland client header generation via `wayland-scanner` | `MIT` | Build-time XML |
-| **libX11 & libXfixes** | `1.8.14` (`libx11-6`, `libxfixes3`) | X11 compositing detection (`_NET_WM_CM_S0`), root snapshot & input shape region | `MIT` | Dynamic (`.so`) |
-| **LayerShellQt** (`libLayerShellQtInterface.so.6`) | `6.x` (`liblayershellqtinterface6`) | Wayland `zwlr_layer_shell_v1` overlay surface attachment | `LGPL-3.0-or-later` | Optional runtime `dlopen` |
-| **libsodium** (`libsodium.so.26`) | `1.0.22` (`libsodium26`) | Lazy-loaded Ed25519 subgroup arithmetic (`SPAKE2`) & `XSalsa20-Poly1305` NaCl SecretBox for optional Magic Wormhole remote sharing | `ISC` | Optional runtime `dlopen` |
-| **zlib** (`libz.so.1`) | `1.3.2` (`zlib1g`) | Standards-compliant Deflate stream framing for remote multi-file/directory bundles | `Zlib` | Dynamic (`.so`) |
-| **Avahi CLI Utilities** (`avahi-publish-service`, `avahi-browse`) | `0.8` (`avahi-utils`) | Optional mDNS / DNS-SD (`_zendrop._tcp`) peer discovery | `LGPL-2.1-or-later` | Optional subprocess |
-| **Qt Shader Baker** (`qsb`) | `6.11.2` (`qt6-shadertools-dev`) | Build-time GLSL-to-QSB compilation (`fluid_wave.frag`, `gaussian_blur.frag`) | `GPL-3.0-only WITH Qt-GPL-exception-1.0` | Build-time compiler |
+| Component | Minimum Supported | Tested Versions (`Kali` / `Debian 13` / `Ubuntu 26.04` / `Arch` / `Fedora 45`) | Usage in ZenDrop | Verified SPDX Licence | Linking Model |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Qt 6** (`Core`, `Gui`, `Widgets`, `Qml`, `Quick`, `QuickControls2`, `Network`, `DBus`, `Svg`, `Wayland`) | `>= 6.5` | `6.11.2` / `6.8.2` / `6.10.2` / `6.12.1` / `6.12.1` | Native GUI, Qt Quick RHI scene graph, D-Bus, networking, SVG, Wayland QPA | `LGPL-3.0-only OR GPL-3.0-only` | Dynamic (`.so`) |
+| **OpenSSL** (`libssl`, `libcrypto`) | `>= 3.0` | `3.6.5` / `3.5.10` / `3.5.5` / `4.1.1` / `4.0.4` | TLS 1.3 mutual authentication, ECDSA P-256, X.509v3, RFC 8446 SAS, HKDF, EVP SHA-256 | `Apache-2.0` | Dynamic (`.so`) |
+| **SQLite 3** (`libsqlite3`) | `>= 3.38` | `3.54.1` / `3.46.1` / `3.46.1` / `3.55.0` / `3.54.1` | Local trusted-device SPKI pin database & transfer history (`WAL` mode) | `blessing` (Public Domain) | Dynamic (`.so`) |
+| **zlib** (`libz` / `zlib-ng-compat`) | `>= 1.2.11` | `1.3.2` / `1.3.1` / `1.3.1` / `1.4` / `2.3.3-compat` | Deflate stream framing for multi-file/directory remote bundles | `Zlib` | Dynamic (`.so`) |
+| **Wayland Client** (`libwayland-client`) | `>= 1.20` | `1.23–1.26` | Live `wl_registry` protocol probe & event-scoped `zwlr_screencopy_manager_v1` snapshot | `MIT` | Dynamic (`.so`) |
+| **wlr-screencopy protocol XML** | `v1` | Bundled `protocols/wlr-screencopy-unstable-v1.xml` | Build-time `wayland-scanner` client header/code generation | `MIT` (`Expat`) | Build-time XML |
+| **libX11 & libXfixes** | `>= 1.7` / `>= 6.0` | `1.8.13–1.8.14` / `6.0.0–6.0.2` | X11 compositing/EWMH detection, root snapshot & click-through input region | `MIT` | Dynamic (`.so`) |
+| **LayerShellQt** (`libLayerShellQtInterface.so.6`) | `>= 6.0` (Optional) | `6.3.4–6.8.4` | Wayland `zwlr_layer_shell_v1` top-center overlay surface attachment | `LGPL-3.0-or-later` | Optional runtime `dlopen` |
+| **libsodium** (`libsodium.so.23..28`) | `>= 1.0.18` (Optional) | `1.0.18–1.0.23` | Lazy Ed25519 subgroup math (`SPAKE2`) & `XSalsa20-Poly1305` SecretBox for Remote mode | `ISC` | Optional runtime `dlopen` |
+| **Avahi CLI Utilities** (`avahi-utils` / `avahi`) | `>= 0.8` (Optional) | `0.8–0.9` | Optional mDNS / DNS-SD (`_zendrop._tcp`) peer discovery (UDP multicast fallback built in) | `LGPL-2.1-or-later` | Optional subprocess |
+| **Qt Shader Baker** (`qsb`) | `>= 6.5` (Build-only) | `6.8.2–6.12.1` | Build-time GLSL-to-QSB compilation (`fluid_wave.frag`, `gaussian_blur.frag`) | `GPL-3.0-only WITH Qt-GPL-exception-1.0` | Build-time compiler |
 
 ### Magic Wormhole Protocol & Relay Fair-Use Notice
-
-ZenDrop's optional **Remote Sharing** mode implements an interoperable C++20 client (`src/core/WormholeEngine.{h,cpp}`) for the open **Magic Wormhole** protocol designed by Brian Warner and contributors (upstream `magic-wormhole`, `spake2`, `magic-wormhole-mailbox-server`, and `magic-wormhole-transit-relay` are published under the permissive **MIT License**, including the public-domain PGP Word List).
-
-- **Public Community Relays (`wss://relay.magic-wormhole.io/v1` & `tcp:transit.magic-wormhole.io:4001`):** Maintained voluntarily by the Magic Wormhole open-source maintainers for interactive human-initiated file transfers under community fair-use etiquette (no automated bulk pipelines, no continuous polling, no DDoS/abuse).
-- **ZenDrop Relay Safeguards:** ZenDrop keeps the remote backend completely unloaded (`0` sockets, `0` background polling) until a user explicitly initiates a one-time invitation or enters a connection code, enforces bounded invitation expiry TTLs with prompt nameplate release, attempts Direct P2P TCP transfer first, and allows users/organizations to configure self-hosted `magic-wormhole-mailbox-server` and `magic-wormhole-transit-relay` endpoints in **Settings → Remote Sharing**.
-
-### Licence Compatibility Assessment
-
-ZenDrop's own source code, protocol specifications, pure-C++ QR SVG encoder (`QrSvg.cpp`), GLSL shaders (`shaders/fluid_wave.frag`, `shaders/gaussian_blur.frag`), QML user interface, and regenerated **Negative-Space Z** geometric vector icon suite (`assets/icons/`, `assets/branding/`) are original works licensed under **Apache-2.0**, which is compatible with dynamic linking / `dlopen` against `LGPL-3.0` (Qt 6, LayerShellQt), `Apache-2.0` (OpenSSL 3), `ISC` (libsodium), `Zlib` (zlib), `MIT` (Wayland client, X11, Xfixes, Magic Wormhole protocol spec), and Public Domain (`SQLite 3`).
+ZenDrop's optional **Remote Sharing** mode implements an independent C++20 client (`src/core/WormholeEngine.{h,cpp}`) interoperable with the open **Magic Wormhole** specification (Brian Warner and contributors, MIT License; public-domain PGP Word List). Public community relays (`relay.magic-wormhole.io`, `transit.magic-wormhole.io`) are community-run with no guarantee of unlimited bandwidth or uptime; ZenDrop loads the remote engine strictly on explicit user action (`0` idle sockets) and supports self-hosted mailbox and transit relays.
 
 ---
 
-## 2. Pre-Publication Name, Repository & Trademark Audit
+## 2. Project Name, Namespace & Brand Conflict Review (`ZenDrop` / `Zendrop`)
 
-An investigation of existing software products, open-source repositories, and commercial brand usage for **"ZenDrop"** (`io.github.zendrop.ZenDrop`, Debian package `zendrop`) identified:
+Per Stage 7 Section 12, a multi-channel audit of package archives, open-source repositories, application IDs, and commercial brands was conducted:
 
-1. **Linux Distribution & Open-Source File-Sharing Namespace:**
-   - No official Debian, Kali Linux, Ubuntu, Arch Linux, Fedora, or Flathub nearby file-sharing desktop package named `zendrop` was found at audit time.
-2. **Existing Unrelated Commercial & Repository Usage Identified:**
-   - **Zendrop (`zendrop.com`):** Active commercial e-commerce order-fulfillment and dropshipping SaaS platform operating under the brand name "Zendrop" (along with related integration packages on GitHub/Packagist such as `zendrop/laravel-jwt`).
-   - **Mobile Apps / Similarly Named Projects:** Unrelated mobile digital-wellbeing software ("ZenDrop") and an unrelated GraphQL data-warehouse framework ("Zendro").
-3. **Publication Condition & Guidance:**
-   - `ZenDrop` is retained as the working product identity per project specification. Before public commercial distribution, Flathub publication, or Debian/Kali main archive submission, the project owner should either obtain formal Nice Class 9 trademark clearance or adopt a disambiguated project/package qualifier if desired.
-   - **Non-Affiliation:** ZenDrop claims no endorsement by or affiliation with Kali Linux, Offensive Security, Apple Inc., SHAREit, Zendrop LLC (`zendrop.com`), or any third party. Zero proprietary Apple or SHAREit code, artwork, icons, or shaders are used.
+1. **Linux Distribution Package Namespaces (`CLEAR` at Audit Time):**
+   - **Debian Stable (`trixie`) / Unstable & Kali Linux Rolling:** No package named `zendrop` exists in Debian `main`/`contrib`/`non-free` or Kali repositories.
+   - **Ubuntu 26.04 LTS (`resolute`) / 24.04 LTS (`noble`):** No package named `zendrop` exists in official Ubuntu archives.
+   - **Arch Linux Official Repos & AUR:** No official package or AUR package named `zendrop` was found at audit time.
+   - **Fedora Linux (`dnf` / Pagure) & Flathub:** No RPM package `zendrop` or Flatpak ID `io.github.zendrop.ZenDrop` was found.
+2. **GitHub & Open-Source Ecosystem (`LOW TECHNICAL COLLISION, MODERATE DISCOVERABILITY OVERLAP`):**
+   - Existing GitHub mentions of `zendrop` predominantly reference e-commerce dropshipping lists or small integration libraries (e.g., `zendrop/laravel-jwt`), plus unrelated differently spelled tools (`OpenDrop`, `Snapdrop`, `PairDrop`, `Zendro`).
+   - Application ID `io.github.zendrop.ZenDrop` must match the actual GitHub user/organization controlled by the project owner prior to Flathub or AppStream publication (e.g., `io.github.<owner>.ZenDrop`).
+3. **Commercial Brand & Trademark Overlap (`MEANINGFUL COMMERCIAL BRAND EXISTS IN E-COMMERCE SAAS`):**
+   - **Zendrop (`https://zendrop.com` — Zendrop LLC):** Prominent commercial e-commerce dropshipping, supplier fulfillment, and Shopify integration SaaS platform operating globally under the name **"Zendrop"** (including third-party desktop web-wrappers listed on WebCatalog).
+   - **Mobile Apps:** Unrelated consumer mobile wellness/game listings have also used "ZenDrop".
+   - **Important Legal Disclaimer:** Even though e-commerce order fulfillment (typically Nice Classes 35 / 42) differs from free open-source local-network Linux file-transfer software (Nice Class 9), search engine discoverability for `"Zendrop"` is heavily dominated by `zendrop.com`, and **this engineering review does NOT constitute legal counsel or formal trademark clearance**.
+4. **Candidate Alternative Names (Presented for Operator Decision — No Automatic Rename Applied):**
+   Per project rules, **ZenDrop's current name, Negative-Space `Z` logo, package name, and UI have been preserved intact**. If the project owner wishes to eliminate search-engine overlap with `zendrop.com` prior to Stage 8 public launch or Debian/Kali ITP filing, five clear Linux-native candidates with clean package namespaces are prepared for consideration:
+   - **`VelaDrop`** (`veladrop`) — crisp nautical/optical wave identity, zero Debian/Kali/Arch/Fedora package collision.
+   - **`KestrelDrop`** (`kestreldrop`) — fast, security-oriented Linux utility identity, clean distro & SaaS search namespace.
+   - **`Meniscus`** / **`MeniscusDrop`** (`meniscus-share` / `meniscusdrop`) — directly tied to ZenDrop's physical water-meniscus refraction wave and Negative-Space `Z` geometry.
+   - **`LumenShare`** (`lumenshare`) — emphasizes optical glass refraction and peer-to-peer clarity without `"Drop"` overlap.
+   - **`ZephDrop`** (`zephdrop`) — preserves the existing Negative-Space **`Z`** monogram icon without alteration while disambiguating completely from `zendrop.com`.
+
+---
+
+## 3. Verbatim Bundled File Notices (`MIT` / `Expat` & `CC0-1.0`)
+
+### A. `protocols/wlr-screencopy-unstable-v1.xml` (`MIT` / `Expat`)
+```text
+Copyright © 2018 Simon Ser
+Copyright © 2019 Andri Yngvason
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### B. `assets/metainfo/io.github.zendrop.ZenDrop.metainfo.xml` (`CC0-1.0`)
+Dedicated to the public domain under Creative Commons Zero v1.0 Universal (`CC0-1.0`) per Freedesktop AppStream specification policy.

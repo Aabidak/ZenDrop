@@ -1,0 +1,7 @@
+usr/bin/zendrop
+usr/lib/*/zendrop/libzendrop_ui.so
+usr/share/applications/io.github.zendrop.ZenDrop.desktop
+usr/share/metainfo/io.github.zendrop.ZenDrop.metainfo.xml
+usr/share/icons/hicolor/*
+usr/share/zendrop/thunar/*
+usr/share/doc/zendrop/*.md

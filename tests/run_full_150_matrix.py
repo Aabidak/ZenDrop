@@ -14,12 +14,13 @@ import time
 import xml.etree.ElementTree as ET
 from PIL import Image
 
-REPO = "/home/kali/Projects/ZenDrop"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = f"{REPO}/build/zendrop"
 CTEST_BIN = f"{REPO}/build/zendrop_tests"
-FROST_JSON = "/home/kali/.gemini/antigravity/brain/11e47141-538f-4ee3-8611-7f544e71f9f6/scratch/frosted_timeline/spatial_blur_and_refraction_proof.json"
-FROST_DIR = "/home/kali/.gemini/antigravity/brain/11e47141-538f-4ee3-8611-7f544e71f9f6/scratch/frosted_timeline"
-OUT_PATH = sys.argv[1] if len(sys.argv) > 1 else "/home/kali/.gemini/antigravity/brain/11e47141-538f-4ee3-8611-7f544e71f9f6/scratch/full_160_test_matrix.json"
+_SCRATCH = os.environ.get("ZENDROP_SCRATCH_DIR", tempfile.gettempdir())
+FROST_DIR = os.path.join(_SCRATCH, "frosted_timeline")
+FROST_JSON = os.path.join(FROST_DIR, "spatial_blur_and_refraction_proof.json")
+OUT_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(_SCRATCH, "full_160_test_matrix.json")
 
 
 def read_pss_mib(pid):

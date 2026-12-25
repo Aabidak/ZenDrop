@@ -1,0 +1,58 @@
+# Maintainer: ZenDrop Packaging Team <packaging@zendrop.invalid>
+pkgname=zendrop
+pkgver=1.1.0
+pkgrel=1
+pkgdesc='Universal Linux nearby (TLS 1.3) and remote (Magic Wormhole) file sharing'
+arch=('x86_64' 'aarch64')
+url='https://github.com/zendrop-project/zendrop'
+license=('Apache-2.0' 'MIT' 'CC0-1.0')
+depends=(
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libx11'
+  'libxfixes'
+  'openssl>=3.0'
+  'qt6-base>=6.5'
+  'qt6-declarative>=6.5'
+  'qt6-svg>=6.5'
+  'qt6-wayland>=6.5'
+  'sqlite'
+  'wayland'
+  'zlib'
+)
+makedepends=(
+  'cmake>=3.22'
+  'ninja'
+  'pkgconf'
+  'qt6-shadertools>=6.5'
+)
+checkdepends=(
+  'libsodium'
+)
+optdepends=(
+  'avahi: mDNS / DNS-SD nearby LAN discovery'
+  'layer-shell-qt: Wayland zwlr_layer_shell_v1 floating overlays'
+  'libsodium: Magic Wormhole one-time-code remote sharing'
+  'wl-clipboard: explicit CLI clipboard sharing on Wayland'
+  'xclip: explicit CLI clipboard sharing on X11'
+)
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('0be856e4538b5567b7c3697b55a2e7a50ee4572345e5180e232b82d392426aa1')
+
+build() {
+  cmake -S "${pkgname}-${pkgver}" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build -j2
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install build
+  install -Dm644 "${pkgname}-${pkgver}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${pkgname}-${pkgver}/THIRD_PARTY_NOTICES.md" "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.md"
+}

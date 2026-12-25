@@ -1,5 +1,6 @@
 build/
 dist/
+.s7work/
 *.part
 *.o
 *.tmp

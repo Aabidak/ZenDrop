@@ -102,6 +102,8 @@ Item {
                             }
                             TextField {
                                 id: nameInput
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: "Device display name"
                                 Layout.fillWidth: true
                                 implicitHeight: 38
                                 text: root.chosenName
@@ -110,6 +112,7 @@ Item {
                                 color: theme.textPrimary
                                 placeholderTextColor: theme.textMuted
                                 onTextChanged: root.chosenName = text
+                                Keys.onReturnPressed: startBtn.clicked()
                                 background: Rectangle {
                                     radius: theme.radiusSm
                                     color: theme.surfaceElevated
@@ -144,12 +147,18 @@ Item {
                                     delegate: Rectangle {
                                         required property var modelData
                                         readonly property bool selected: root.chosenAvatar === modelData.id
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.RadioButton
+                                        Accessible.name: "Device icon " + modelData.label
+                                        Accessible.checked: selected
+                                        Keys.onSpacePressed: root.chosenAvatar = modelData.id
+                                        Keys.onReturnPressed: root.chosenAvatar = modelData.id
                                         Layout.fillWidth: true
                                         implicitHeight: 54
                                         radius: theme.radiusSm
                                         color: selected ? theme.accentSoft : theme.surfaceElevated
-                                        border.width: selected ? 1.5 : 1
-                                        border.color: selected ? theme.accent : theme.border
+                                        border.width: (selected || activeFocus) ? 1.5 : 1
+                                        border.color: (selected || activeFocus) ? theme.accent : theme.border
 
                                         ColumnLayout {
                                             anchors.centerIn: parent
@@ -320,6 +329,9 @@ Item {
                         }
 
                         Button {
+                            id: startBtn
+                            Accessible.role: Accessible.Button
+                            Accessible.name: "Start Using ZenDrop"
                             Layout.fillWidth: true
                             implicitHeight: 42
                             text: "Start Using ZenDrop"
@@ -327,6 +339,8 @@ Item {
                             background: Rectangle {
                                 radius: theme.radiusMd
                                 color: parent.hovered ? Qt.lighter(theme.accent, 1.07) : theme.accent
+                                border.width: parent.activeFocus ? 2 : 0
+                                border.color: theme.textPrimary
                             }
                             contentItem: Text {
                                 text: parent.text

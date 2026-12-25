@@ -1,0 +1,37 @@
+pkgbase = zendrop
+	pkgdesc = Universal Linux nearby (TLS 1.3) and remote (Magic Wormhole) file sharing
+	pkgver = 1.1.0
+	pkgrel = 1
+	url = https://github.com/zendrop-project/zendrop
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	license = MIT
+	license = CC0-1.0
+	checkdepends = libsodium
+	makedepends = cmake>=3.22
+	makedepends = ninja
+	makedepends = pkgconf
+	makedepends = qt6-shadertools>=6.5
+	depends = gcc-libs
+	depends = glibc
+	depends = hicolor-icon-theme
+	depends = libx11
+	depends = libxfixes
+	depends = openssl>=3.0
+	depends = qt6-base>=6.5
+	depends = qt6-declarative>=6.5
+	depends = qt6-svg>=6.5
+	depends = qt6-wayland>=6.5
+	depends = sqlite
+	depends = wayland
+	depends = zlib
+	optdepends = avahi: mDNS / DNS-SD nearby LAN discovery
+	optdepends = layer-shell-qt: Wayland zwlr_layer_shell_v1 floating overlays
+	optdepends = libsodium: Magic Wormhole one-time-code remote sharing
+	optdepends = wl-clipboard: explicit CLI clipboard sharing on Wayland
+	optdepends = xclip: explicit CLI clipboard sharing on X11
+	source = zendrop-1.1.0.tar.gz
+	sha256sums = 0be856e4538b5567b7c3697b55a2e7a50ee4572345e5180e232b82d392426aa1
+
+pkgname = zendrop

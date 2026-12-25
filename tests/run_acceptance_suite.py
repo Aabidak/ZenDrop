@@ -11,8 +11,9 @@ import sys
 import tempfile
 import time
 
-BIN = os.environ.get("ZENDROP_BIN", "/home/kali/Projects/ZenDrop/build/zendrop")
-CTEST_BIN = os.environ.get("ZENDROP_TEST_BIN", "/home/kali/Projects/ZenDrop/build/zendrop_tests")
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.environ.get("ZENDROP_BIN", os.path.join(REPO, "build", "zendrop"))
+CTEST_BIN = os.environ.get("ZENDROP_TEST_BIN", os.path.join(REPO, "build", "zendrop_tests"))
 OUT_JSON = sys.argv[1] if len(sys.argv) > 1 else "/tmp/zendrop_metrics.json"
 SHOT_DIR = sys.argv[2] if len(sys.argv) > 2 else "/tmp/zendrop_shots"
 os.makedirs(SHOT_DIR, exist_ok=True)
@@ -89,16 +90,14 @@ def main():
     print(f"[CORE] rc={r_core.returncode} passed={metrics['core_passed']} failed={metrics['core_failed']} "
           f"64MiB={metrics['core_64mib_throughput_mib_s']} MiB/s setup={metrics['tls13_setup_ms']}ms")
 
-    # 2. Update installed .desktop & verify 0 hints
-    home = os.path.expanduser("~")
-    desktop_dst = os.path.join(home, ".local/share/applications/io.github.zendrop.ZenDrop.desktop")
-    shutil.copy2("/home/kali/Projects/ZenDrop/assets/desktop/io.github.zendrop.ZenDrop.desktop", desktop_dst)
-    subprocess.run(["update-desktop-database", os.path.dirname(desktop_dst)], check=False)
+    # 2. Validate packaged .desktop file in isolated temporary directory (never clobber user home)
+    tmp = tempfile.mkdtemp(prefix="zendrop_bench_")
+    desktop_dst = os.path.join(tmp, "io.github.zendrop.ZenDrop.desktop")
+    shutil.copy2(os.path.join(REPO, "assets", "desktop", "io.github.zendrop.ZenDrop.desktop"), desktop_dst)
     r_dv = subprocess.run(["desktop-file-validate", desktop_dst], capture_output=True, text=True)
     metrics["desktop_validate_rc"] = r_dv.returncode
     metrics["desktop_validate_warnings"] = (r_dv.stdout + r_dv.stderr).strip()
 
-    tmp = tempfile.mkdtemp(prefix="zendrop_bench_")
     try:
         # 3. Measure live Wayland GUI startup, Idle CPU, PSS/RSS, wakeups/s, FD count (T81, T82, T83)
         gui_home = os.path.join(tmp, "gui_idle")

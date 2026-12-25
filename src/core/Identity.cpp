@@ -8,6 +8,7 @@
 #include <openssl/pem.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
+#include <ctime>
 #include <sys/stat.h>
 
 namespace zendrop {
@@ -85,9 +86,10 @@ bool Identity::verifyPeerCertificate(X509* cert, QString* fingerprintOut, QStrin
         if (errorOut) *errorOut = QStringLiteral("Missing peer certificate");
         return false;
     }
-    // Verify validity period
-    if (X509_cmp_current_time(X509_get0_notBefore(cert)) >= 0 ||
-        X509_cmp_current_time(X509_get0_notAfter(cert)) <= 0) {
+    // Verify validity period (X509_cmp_time takes non-const time_t* in OpenSSL 3.x and const time_t* in OpenSSL 4.x)
+    std::time_t now = std::time(nullptr);
+    if (X509_cmp_time(X509_get0_notBefore(cert), &now) >= 0 ||
+        X509_cmp_time(X509_get0_notAfter(cert), &now) <= 0) {
         if (errorOut) *errorOut = QStringLiteral("Peer certificate is expired or not yet valid");
         return false;
     }
@@ -238,28 +240,60 @@ bool Identity::generateAndSave(const QString& /*identityDir*/, QString* errorOut
 
     m_cert = X509_new();
     if (!m_cert) {
+        if (errorOut) *errorOut = QStringLiteral("X509 allocation failed: ") + opensslLastError();
         clear();
         return false;
     }
-    X509_set_version(m_cert, 2); // X.509 v3
+    if (X509_set_version(m_cert, 2) != 1) { // X.509 v3
+        if (errorOut) *errorOut = QStringLiteral("X509_set_version failed: ") + opensslLastError();
+        clear();
+        return false;
+    }
 
     // Random 128-bit positive serial number
     unsigned char serBytes[16];
-    RAND_bytes(serBytes, sizeof(serBytes));
+    if (RAND_bytes(serBytes, sizeof(serBytes)) != 1) {
+        if (errorOut) *errorOut = QStringLiteral("CSPRNG failure generating X.509 serial: ") + opensslLastError();
+        clear();
+        return false;
+    }
     serBytes[0] &= 0x7F;
+    serBytes[15] |= 0x01; // guarantee non-zero positive serial
     BIGNUM* bn = BN_bin2bn(serBytes, sizeof(serBytes), nullptr);
-    BN_to_ASN1_INTEGER(bn, X509_get_serialNumber(m_cert));
+    if (!bn || !BN_to_ASN1_INTEGER(bn, X509_get_serialNumber(m_cert))) {
+        if (bn) BN_free(bn);
+        if (errorOut) *errorOut = QStringLiteral("Failed to encode X.509 serial number: ") + opensslLastError();
+        clear();
+        return false;
+    }
     BN_free(bn);
 
-    X509_gmtime_adj(X509_getm_notBefore(m_cert), -300);
-    X509_gmtime_adj(X509_getm_notAfter(m_cert), 10L * 365 * 24 * 3600);
-    X509_set_pubkey(m_cert, m_pkey);
+    if (!X509_gmtime_adj(X509_getm_notBefore(m_cert), -300) ||
+        !X509_gmtime_adj(X509_getm_notAfter(m_cert), 10L * 365 * 24 * 3600) ||
+        X509_set_pubkey(m_cert, m_pkey) != 1) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to initialize X.509 validity/pubkey: ") + opensslLastError();
+        clear();
+        return false;
+    }
 
     // Privacy-first subject CN: does not expose personal username or hostname
-    X509_NAME* name = X509_get_subject_name(m_cert);
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                               reinterpret_cast<const unsigned char*>("ZenDrop-Device"), -1, -1, 0);
-    X509_set_issuer_name(m_cert, name);
+    X509_NAME* name = X509_NAME_new();
+    if (!name) {
+        if (errorOut) *errorOut = QStringLiteral("X509_NAME allocation failed");
+        clear();
+        return false;
+    }
+    const bool nameOk =
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char*>("ZenDrop-Device"), -1, -1, 0) == 1 &&
+        X509_set_subject_name(m_cert, name) == 1 &&
+        X509_set_issuer_name(m_cert, name) == 1;
+    X509_NAME_free(name);
+    if (!nameOk) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to set X.509 subject/issuer name: ") + opensslLastError();
+        clear();
+        return false;
+    }
 
     if (X509_sign(m_cert, m_pkey, EVP_sha256()) <= 0) {
         if (errorOut) *errorOut = QStringLiteral("X.509 signing failed: ") + opensslLastError();
@@ -289,6 +323,7 @@ bool Identity::generateAndSave(const QString& /*identityDir*/, QString* errorOut
         ::chmod(QFile::encodeName(tmpKey).constData(), 0600);
         if (::rename(QFile::encodeName(tmpKey).constData(), QFile::encodeName(m_keyPath).constData()) != 0) {
             QFile::remove(tmpKey);
+            if (errorOut) *errorOut = QStringLiteral("Atomic rename failed for device private key");
             clear();
             return false;
         }
@@ -306,12 +341,14 @@ bool Identity::generateAndSave(const QString& /*identityDir*/, QString* errorOut
         ::fclose(cf);
         if (!ok) {
             QFile::remove(tmpCert);
+            if (errorOut) *errorOut = QStringLiteral("PEM write failed for device certificate");
             clear();
             return false;
         }
         ::chmod(QFile::encodeName(tmpCert).constData(), 0644);
         if (::rename(QFile::encodeName(tmpCert).constData(), QFile::encodeName(m_certPath).constData()) != 0) {
             QFile::remove(tmpCert);
+            if (errorOut) *errorOut = QStringLiteral("Atomic rename failed for device certificate");
             clear();
             return false;
         }
