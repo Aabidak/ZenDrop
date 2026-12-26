@@ -258,18 +258,72 @@ AppController::AppController(Identity* identity,
     });
 
     connect(m_engine, &TransferEngine::incomingTransferOffer, this, [this](const TransferState& ts) {
+        bool shownExternalConsent = false;
         if (ts.status == QLatin1String("offered")) {
             m_pendingOffer = ts;
             m_hasPendingOffer = true;
             emit pendingOfferChanged();
-            if (!EnvironmentDetector::isSessionLocked())
-                showMainWindow();
+
+            QStringList allRels;
+            QStringList previewNames;
+            for (int i = 0; i < ts.files.size(); ++i) {
+                allRels.append(ts.files[i].relativePath);
+                if (i < 8)
+                    previewNames.append(ts.files[i].relativePath.left(96));
+            }
+            const AppSettings cfg = m_config->settings();
+            const bool hasConflict = SafeFs::hasDestinationConflict(cfg.receiveDir, allRels);
+            const bool replaceNeedsExplicitConfirm =
+                (cfg.conflictPolicy == QLatin1String("replace") && hasConflict);
+
+            if (!isMainWindowOpen() && !replaceNeedsExplicitConfirm && m_overlay) {
+                const QString shortFp = ts.peerFingerprint.size() >= 16
+                    ? QStringLiteral("%1-%2-%3-%4")
+                          .arg(ts.peerFingerprint.mid(0, 4).toUpper(),
+                               ts.peerFingerprint.mid(4, 4).toUpper(),
+                               ts.peerFingerprint.mid(8, 4).toUpper(),
+                               ts.peerFingerprint.mid(12, 4).toUpper())
+                    : QString();
+                const QString sas = (m_hasActiveSession && m_activeSessionId == ts.sessionId)
+                    ? m_activeSession.sasCode
+                    : QString();
+                const QString desc = ts.isTextNote
+                    ? QStringLiteral("Incoming text note")
+                    : QStringLiteral("Incoming nearby transfer");
+                shownExternalConsent = m_overlay->showIncomingRequest(
+                    QStringLiteral("offer:") + ts.transferId,
+                    ts.peerName,
+                    shortFp,
+                    QStringLiteral("Connected TLS 1.3"),
+                    sas,
+                    /*verified=*/true,
+                    static_cast<int>(ts.files.size()),
+                    formatBytes(ts.totalBytes),
+                    previewNames,
+                    desc,
+                    /*allowTrustPin=*/false,
+                    /*isRemote=*/false);
+            }
+            if (!shownExternalConsent) {
+                if (!replaceNeedsExplicitConfirm && !isMainWindowOpen() && m_env.notificationActionsSupported &&
+                    !EnvironmentDetector::isSessionLockedOrUnknown()) {
+                    sendInteractiveRequestNotification(
+                        QStringLiteral("offer:") + ts.transferId,
+                        QStringLiteral("Incoming files from ") + ts.peerName,
+                        QStringLiteral("%1 file(s) · %2").arg(ts.files.size()).arg(formatBytes(ts.totalBytes)));
+                    shownExternalConsent = true;
+                } else if (!EnvironmentDetector::isSessionLocked()) {
+                    showMainWindow();
+                }
+            }
         }
         emit transfersChanged();
         syncTrayState();
-        sendDesktopNotification(
-            QStringLiteral("Incoming files from ") + ts.peerName,
-            QStringLiteral("%1 file(s) · %2").arg(ts.files.size()).arg(formatBytes(ts.totalBytes)));
+        if (!shownExternalConsent) {
+            sendDesktopNotification(
+                QStringLiteral("Incoming files from ") + ts.peerName,
+                QStringLiteral("%1 file(s) · %2").arg(ts.files.size()).arg(formatBytes(ts.totalBytes)));
+        }
     });
 
     connect(m_engine, &TransferEngine::transferUpdated, this, [this](const TransferState& ts) {
@@ -868,7 +922,8 @@ void AppController::completeOnboarding(const QString& deviceName,
                                        const QString& avatarId,
                                        const QString& receiveDir,
                                        bool discoverable,
-                                       bool animationsEnabled) {
+                                       bool animationsEnabled,
+                                       bool backgroundReceiving) {
     AppSettings s = m_config->settings();
     s.deviceName = deviceName.trimmed().isEmpty() ? QStringLiteral("Linux Device") : deviceName.trimmed().left(48);
     s.avatarId = avatarId.isEmpty() ? QStringLiteral("wave") : avatarId;
@@ -876,6 +931,10 @@ void AppController::completeOnboarding(const QString& deviceName,
         s.receiveDir = receiveDir.trimmed();
     s.discoverable = discoverable;
     s.animationsEnabled = animationsEnabled;
+    if (backgroundReceiving) {
+        s.backgroundReceiving = true;
+        s.autoStart = true;
+    }
     s.zendropEnabled = true;
     s.onboardingCompleted = true;
     m_config->saveSettings(s);
@@ -1057,6 +1116,13 @@ void AppController::connectPairQr(const QString& uri) {
 }
 
 void AppController::acceptIncomingRequest(const QString& sessionId, bool trustPeer) {
+    if (sessionId.startsWith(QLatin1String("offer:"))) {
+        if (m_overlay)
+            m_overlay->dismissActive(true);
+        const QString tid = sessionId.mid(6);
+        acceptTransferOffer(tid, m_config->settings().conflictPolicy);
+        return;
+    }
     if (sessionId.startsWith(QLatin1String("rm-"))) {
         if (m_overlay)
             m_overlay->dismissActive(true);
@@ -1086,6 +1152,11 @@ void AppController::acceptIncomingRequest(const QString& sessionId, bool trustPe
 }
 
 void AppController::declineIncomingRequest(const QString& sessionId) {
+    if (sessionId.startsWith(QLatin1String("offer:"))) {
+        const QString tid = sessionId.mid(6);
+        declineTransferOffer(tid);
+        return;
+    }
     const QString peerName = (m_hasPendingRequest && m_pendingRequest.sessionId == sessionId)
         ? m_pendingRequest.peerDisplayName
         : QString();

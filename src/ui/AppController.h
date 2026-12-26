@@ -117,7 +117,8 @@ public:
                                         const QString& avatarId,
                                         const QString& receiveDir,
                                         bool discoverable,
-                                        bool animationsEnabled);
+                                        bool animationsEnabled,
+                                        bool backgroundReceiving = false);
     Q_INVOKABLE void setSetting(const QString& key, const QVariant& value);
     Q_INVOKABLE void refreshDiscovery();
     Q_INVOKABLE void connectToDevice(const QString& deviceId);

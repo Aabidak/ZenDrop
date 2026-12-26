@@ -186,7 +186,8 @@ bool WorkerOverlayHost::showIncomingRequest(const QString& sessionId,
                                                filePreviewNames, description, allowTrustPin, isRemote);
     }
     QString suppress;
-    if (!checkGateAllowsOverlay(true, &suppress)) {
+    const bool applySpamRateLimit = !sessionId.startsWith(QLatin1String("offer:"));
+    if (!checkGateAllowsOverlay(applySpamRateLimit, &suppress)) {
         m_lastMetrics = OverlayMetrics{};
         m_lastMetrics.suppressed = true;
         m_lastMetrics.suppressReason = suppress;

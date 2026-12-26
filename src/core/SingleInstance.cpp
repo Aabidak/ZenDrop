@@ -24,8 +24,10 @@ SingleInstance::SingleInstance(QObject* parent) : QObject(parent) {}
 SingleInstance::~SingleInstance() {
     if (m_server) {
         m_server->close();
-        QLocalServer::removeServer(socketName());
-        QFile::remove(tokenFilePath());
+        if (!m_boundSocketName.isEmpty())
+            QLocalServer::removeServer(m_boundSocketName);
+        if (!m_boundTokenPath.isEmpty())
+            QFile::remove(m_boundTokenPath);
         m_server = nullptr;
     }
     if (!m_ipcTokenHex.isEmpty()) {
@@ -191,18 +193,22 @@ bool SingleInstance::startListening(QString* errorOut) {
     ::close(tfd);
 
     // Lock is exclusively ours -> any existing socket file is guaranteed stale
-    QLocalServer::removeServer(socketName());
+    const QString sockName = socketName();
+    QLocalServer::removeServer(sockName);
     m_server = new QLocalServer(this);
     m_server->setSocketOptions(QLocalServer::UserAccessOption);
-    if (!m_server->listen(socketName())) {
+    if (!m_server->listen(sockName)) {
         if (errorOut) *errorOut = m_server->errorString();
         m_server->deleteLater();
         m_server = nullptr;
+        QFile::remove(tokPath);
         ::flock(m_lockFd, LOCK_UN);
         ::close(m_lockFd);
         m_lockFd = -1;
         return false;
     }
+    m_boundSocketName = sockName;
+    m_boundTokenPath = tokPath;
     connect(m_server, &QLocalServer::newConnection, this, &SingleInstance::onNewConnection);
     return true;
 }

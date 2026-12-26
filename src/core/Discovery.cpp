@@ -379,7 +379,41 @@ void DiscoveryService::sendMulticastBeacon(bool goodbye) {
         m_beaconSender->setSocketOption(QAbstractSocket::MulticastTtlOption, 1);
         m_beaconSender->setSocketOption(QAbstractSocket::MulticastLoopbackOption, 1);
     }
-    m_beaconSender->writeDatagram(payload, m_multicastGroup, m_multicastPort);
+
+    static const QStringList virtualPrefixes{
+        QStringLiteral("docker"), QStringLiteral("br-"), QStringLiteral("veth"),
+        QStringLiteral("virbr"), QStringLiteral("lxc"), QStringLiteral("podman"),
+        QStringLiteral("cni"), QStringLiteral("lo")
+    };
+    bool sentAny = false;
+    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
+        const auto f = iface.flags();
+        if (!f.testFlag(QNetworkInterface::IsUp) || !f.testFlag(QNetworkInterface::IsRunning) ||
+            !f.testFlag(QNetworkInterface::CanMulticast)) {
+            continue;
+        }
+        const QString iname = iface.name();
+        if (!m_preferredInterface.isEmpty()) {
+            if (iname != m_preferredInterface)
+                continue;
+        } else {
+            bool isVirt = false;
+            for (const QString& vp : virtualPrefixes) {
+                if (iname == vp || iname.startsWith(vp)) {
+                    isVirt = true;
+                    break;
+                }
+            }
+            if (isVirt)
+                continue;
+        }
+        m_beaconSender->setMulticastInterface(iface);
+        if (m_beaconSender->writeDatagram(payload, m_multicastGroup, m_multicastPort) >= 0)
+            sentAny = true;
+    }
+    if (!sentAny) {
+        m_beaconSender->writeDatagram(payload, m_multicastGroup, m_multicastPort);
+    }
 }
 
 void DiscoveryService::onUdpReadyRead() {

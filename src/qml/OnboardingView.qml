@@ -11,6 +11,7 @@ Item {
     property string chosenAvatar: App.settings.avatarId || "wave"
     property string chosenDir: App.settings.receiveDir || ""
     property bool chosenDiscoverable: false
+    property bool chosenBackground: false
     property bool chosenAnimations: true
 
     readonly property var avatarOptions: [
@@ -268,7 +269,36 @@ Item {
                                 ZenSwitch {
                                     theme: root.theme
                                     checked: root.chosenDiscoverable
-                                    onToggled: function(v) { root.chosenDiscoverable = v }
+                                    onToggled: function(v) {
+                                        root.chosenDiscoverable = v
+                                        if (v) root.chosenBackground = true
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Text {
+                                        text: "Always-on lightweight background receiver"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: theme.textPrimary
+                                    }
+                                    Text {
+                                        text: "Stay discoverable and accept incoming files directly from the floating notification (~21 MiB) without opening ZenDrop."
+                                        font.pixelSize: 11
+                                        color: theme.textSecondary
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                                ZenSwitch {
+                                    theme: root.theme
+                                    checked: root.chosenBackground
+                                    onToggled: function(v) { root.chosenBackground = v }
                                 }
                             }
 
@@ -335,7 +365,7 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: 42
                             text: "Start Using ZenDrop"
-                            onClicked: App.completeOnboarding(root.chosenName, root.chosenAvatar, root.chosenDir, root.chosenDiscoverable, root.chosenAnimations)
+                            onClicked: App.completeOnboarding(root.chosenName, root.chosenAvatar, root.chosenDir, root.chosenDiscoverable, root.chosenAnimations, root.chosenBackground)
                             background: Rectangle {
                                 radius: theme.radiusMd
                                 color: parent.hovered ? Qt.lighter(theme.accent, 1.07) : theme.accent

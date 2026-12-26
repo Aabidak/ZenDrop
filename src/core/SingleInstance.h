@@ -32,6 +32,8 @@ private slots:
 
 private:
     int m_lockFd = -1;
+    QString m_boundSocketName;
+    QString m_boundTokenPath;
     QByteArray m_ipcTokenHex;
     QLocalServer* m_server = nullptr;
     std::function<QJsonObject()> m_statusProvider;

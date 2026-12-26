@@ -317,7 +317,21 @@ int main(int argc, char* argv[]) {
     controller.applyRuntimeNetworkPolicy();
 
     SingleInstance singleInst;
-    singleInst.startListening();
+    if (!singleInst.startListening(&err)) {
+        QJsonObject retryCmd;
+        if (!initialPaths.isEmpty()) {
+            QJsonArray arr;
+            for (const QString& p : initialPaths) arr.append(p);
+            retryCmd[QStringLiteral("action")] = QStringLiteral("send");
+            retryCmd[QStringLiteral("paths")] = arr;
+        } else if (startInBackground) {
+            retryCmd[QStringLiteral("action")] = QStringLiteral("status");
+        } else {
+            retryCmd[QStringLiteral("action")] = QStringLiteral("activate");
+        }
+        SingleInstance::sendCommand(retryCmd, nullptr, 300);
+        return 0;
+    }
     singleInst.setStatusProvider([&controller]() { return controller.liveStatusJson(); });
     singleInst.setCustomCommandHandler([&controller, &config, &overlayHost](const QJsonObject& cmd) {
         const QString act = cmd.value(QStringLiteral("action")).toString();
@@ -359,10 +373,20 @@ int main(int argc, char* argv[]) {
                 });
             }
         } else if (act == QLatin1String("nearby_accept")) {
-            const QString sid = controller.pendingRequestMap().value(QStringLiteral("sessionId")).toString();
+            QString sid = controller.pendingRequestMap().value(QStringLiteral("sessionId")).toString();
+            if (sid.isEmpty()) {
+                const QString tid = controller.pendingTransferOfferMap().value(QStringLiteral("transferId")).toString();
+                if (!tid.isEmpty())
+                    sid = QStringLiteral("offer:") + tid;
+            }
             controller.acceptIncomingRequest(sid, cmd.value(QStringLiteral("trust")).toBool(false));
         } else if (act == QLatin1String("nearby_decline")) {
-            const QString sid = controller.pendingRequestMap().value(QStringLiteral("sessionId")).toString();
+            QString sid = controller.pendingRequestMap().value(QStringLiteral("sessionId")).toString();
+            if (sid.isEmpty()) {
+                const QString tid = controller.pendingTransferOfferMap().value(QStringLiteral("transferId")).toString();
+                if (!tid.isEmpty())
+                    sid = QStringLiteral("offer:") + tid;
+            }
             controller.declineIncomingRequest(sid);
         } else if (act == QLatin1String("remote_invite")) {
             QStringList paths;

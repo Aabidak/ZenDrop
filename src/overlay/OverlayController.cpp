@@ -202,7 +202,8 @@ bool OverlayController::showIncomingRequest(const QString& sessionId,
                                             bool allowTrustPin,
                                             bool isRemote) {
     QString suppress;
-    if (!checkGateAllowsOverlay(true, &suppress)) {
+    const bool applySpamRateLimit = !sessionId.startsWith(QLatin1String("offer:"));
+    if (!checkGateAllowsOverlay(applySpamRateLimit, &suppress)) {
         m_lastMetrics = OverlayMetrics{};
         m_lastMetrics.suppressed = true;
         m_lastMetrics.suppressReason = suppress;

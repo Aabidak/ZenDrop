@@ -163,7 +163,7 @@ Item {
                             Text { text: "Background receiving"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
                             Text {
                                 text: Boolean(cfg.backgroundReceiving)
-                                      ? "Closing the window keeps ZenDrop listening quietly in the system tray."
+                                      ? "Always-on ultralight receiver (~21 MiB): stays discoverable and lets you accept files without opening ZenDrop."
                                       : "Closing the window quits ZenDrop completely and stops listening."
                                 font.pixelSize: 11
                                 color: theme.textSecondary

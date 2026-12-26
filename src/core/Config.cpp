@@ -1,5 +1,6 @@
 #include "Config.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -682,17 +683,32 @@ bool ConfigStore::syncAutoStart(bool enable) {
     }
     if (!QDir().mkpath(autostartDir))
         return false;
+    QString execBin = QStandardPaths::findExecutable(QStringLiteral("zendrop"));
+    if (execBin.isEmpty()) {
+        const QString appBin = QCoreApplication::applicationFilePath();
+        if (!appBin.isEmpty() && QFileInfo(appBin).fileName() == QLatin1String("zendrop")) {
+            execBin = appBin;
+        } else {
+            const QString localBin = QDir::homePath() + QStringLiteral("/.local/bin/zendrop");
+            execBin = QFileInfo::exists(localBin) ? localBin : QStringLiteral("zendrop");
+        }
+    }
+    if (execBin.contains(QLatin1Char(' '))) {
+        execBin = QLatin1Char('"') + execBin + QLatin1Char('"');
+    }
     QFile f(desktopFile);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return false;
-    f.write("[Desktop Entry]\n"
-            "Type=Application\n"
-            "Name=ZenDrop\n"
-            "Comment=ZenDrop Nearby File Sharing (Background Receiver)\n"
-            "Exec=zendrop --background\n"
-            "Icon=io.github.zendrop.ZenDrop\n"
-            "Terminal=false\n"
-            "X-GNOME-Autostart-enabled=true\n");
+    const QByteArray entry = QStringLiteral(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=ZenDrop\n"
+        "Comment=ZenDrop Nearby File Sharing (Background Receiver)\n"
+        "Exec=%1 --background\n"
+        "Icon=io.github.zendrop.ZenDrop\n"
+        "Terminal=false\n"
+        "X-GNOME-Autostart-enabled=true\n").arg(execBin).toUtf8();
+    f.write(entry);
     return true;
 }
 
