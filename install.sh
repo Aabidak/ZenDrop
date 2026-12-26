@@ -169,11 +169,11 @@ try_prebuilt_install() {
   local rc=0
   if [[ "$pkg_file" == *.deb ]]; then
     sudo apt-get update -qq || true
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${stage}/${pkg_file}" || rc=$?
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y "${stage}/${pkg_file}" || rc=$?
   elif [[ "$pkg_file" == *.pkg.tar.zst ]]; then
     sudo pacman -U --noconfirm "${stage}/${pkg_file}" || rc=$?
   elif [[ "$pkg_file" == *.rpm ]]; then
-    sudo dnf install -y "${stage}/${pkg_file}" || rc=$?
+    sudo dnf reinstall -y "${stage}/${pkg_file}" 2>/dev/null || sudo dnf install -y "${stage}/${pkg_file}" || rc=$?
   fi
   rm -rf "$stage"
 
