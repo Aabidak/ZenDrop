@@ -80,30 +80,54 @@ flowchart LR
     Core --> SafeFS["SafeFs: O_NOFOLLOW + Streaming SHA-256 + .part Atomic Write"]
 ```
 
-### Visual Capability Tiers (Auto-Detected at Runtime)
+### Visual Capability Tiers & Desktop Environment Matrix (Auto-Detected at Runtime)
 
 ZenDrop never fakes unsupported compositor features. Run `zendrop status` to inspect your active tier:
 
-| Tier | Desktops / Compositors | Incoming Connection Presentation |
-| :--- | :--- | :--- |
-| **`TIER_A`** | **Hyprland**, **Sway**, **Labwc**, Composited **X11** (`Xfce`, `i3+picom`, `MATE`, `Cinnamon`, `KDE X11`) | Event-scoped frosted desktop snapshot + single top-center refractive water ripple + floating frosted-glass **Accept / Decline** panel |
-| **`TIER_B`** | **KDE Plasma Wayland** (`KWin`), **COSMIC** (`cosmic-comp`) | Top-center floating frosted-glass **Accept / Decline** panel via `zwlr_layer_shell_v1` (with native KWin blur where advertised) |
-| **`TIER_C`** | **GNOME Wayland** (`Mutter`), Uncomposited **X11** (`LXDE`, bare `i3`) | Native `org.freedesktop.Notifications` desktop alert + accessible ZenDrop consent window |
-| **`CLI`** | **Headless Linux Server / SSH** | Pure terminal consent prompt & live progress bar (`0` QML or GPU allocations) |
+| Desktop / Window Manager | Session | Nearby & Remote Transfers | Always-On `~15 MiB` Service | Top-Center Frosted Panel | Fullscreen Water-Ripple Refraction | File Manager Right-Click | Visual Tier |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Hyprland** (incl. Caelestia) | Wayland | ✅ | ✅ | ✅ | ✅ (`zwlr_screencopy_v1`) | ✅ (Thunar / Dolphin / etc.) | **`TIER_A`** |
+| **Sway** / **Labwc** / **Wayfire** | Wayland | ✅ | ✅ | ✅ | ✅ (`zwlr_screencopy_v1`) | ✅ | **`TIER_A`** |
+| **Xfce** (`xfwm4` composited) | X11 | ✅ | ✅ | ✅ | ✅ (X11 root snapshot) | ✅ (Thunar) | **`TIER_A`** |
+| **KDE Plasma** | X11 (composited) | ✅ | ✅ | ✅ | ✅ (X11 root snapshot) | ✅ (Dolphin) | **`TIER_A`** |
+| **KDE Plasma** (`KWin`) | Wayland | ✅ | ✅ | ✅ (native KWin blur) | ❌ *(KWin omits `zwlr_screencopy_v1`)* | ✅ (Dolphin) | **`TIER_B`** |
+| **COSMIC** (`cosmic-comp`) | Wayland | ✅ | ✅ | ✅ (`zwlr_layer_shell_v1`) | ❌ *(omits `zwlr_screencopy_v1`)* | ✅ (COSMIC Files) | **`TIER_B`** |
+| **MATE** / **Cinnamon** / **LXQt** (composited) | X11 | ✅ | ✅ | ✅ | ✅ (X11 root snapshot) | ✅ (Caja / Nemo / PCManFM-Qt) | **`TIER_A`** |
+| **i3** / **bspwm** / **Openbox** (`+ picom`) | X11 | ✅ | ✅ | ✅ | ✅ (X11 root snapshot) | ✅ | **`TIER_A`** |
+| **GNOME** (`Mutter`) | Wayland | ✅ | ✅ | ❌ *(Mutter omits `layer_shell`)* | ❌ *(Mutter omits `screencopy`)* | ✅ (Nautilus) | **`TIER_C`** |
+| **i3** / **LXDE** / **Openbox** *(no compositor)* | X11 | ✅ | ✅ | ❌ *(uncomposited X11)* | ❌ *(uncomposited X11)* | ✅ (PCManFM) | **`TIER_C`** |
+| **Enlightenment** | X11 / Wayland | ✅ | ✅ | ✅ *(when composited)* | ✅ *(composited X11)* | ✅ (EFM) | **`TIER_A` / `C`** |
+| **Headless Linux Server / SSH** | Terminal / TTY | ✅ (Full CLI) | ✅ (`zendrop receive`) | N/A *(pure CLI)* | N/A *(0 GPU/QML RAM)* | N/A | **`CLI`** |
 
 ---
 
 ## 3. When ZenDrop Is Not Suitable (Unsupported Systems & Use Cases)
 
-Before installing, review where ZenDrop **is not suitable** so you can choose the right tool for your environment:
+Before installing, check the **Linux Distribution Compatibility Table** and workload boundaries below:
 
-### A. Unsupported Operating Systems, Distros & Hardware
-- **Non-Linux Platforms (`Windows`, `macOS`, `Android`, `iOS`, `*BSD`):** ZenDrop `v1.1.0` is strictly Linux-native (built on Linux `SO_PEERCRED` sockets, XDG, Wayland/X11, and D-Bus). Note: in **Remote** mode, ZenDrop speaks standard wire-compatible **Magic Wormhole**, so non-Linux peers can still exchange single files using a standard `magic-wormhole` client, whereas **Nearby LAN (`ZDRP v1`)** is Linux-to-Linux only.
-- **Proprietary Ecosystem Drop Protocols:** ZenDrop is **not compatible** with Apple AirDrop, Google/Android Quick Share, Windows Nearby Sharing, or SHAREit.
-- **Older Linux Distributions Below `Qt 6.5` / `OpenSSL 3.0`:**
-  - **Not supported on:** Debian 12 (`bookworm`, Qt 6.4.2), Ubuntu 24.04 LTS (`noble`, Qt 6.4.2), Ubuntu 22.04 LTS (`jammy`), Linux Mint 21/22, or RHEL / Rocky / AlmaLinux 8 & 9.
-  - *Why:* ZenDrop relies on native Qt 6.5+ `QtQuick.Effects` (`MultiEffect`), Qt 6 RHI `.qsb` shaders, and modern C++20 APIs. Do not force-mix unstable repositories onto older LTS distributions.
-- **32-bit Legacy Architectures (`i386`, `armv7l` / `armhf`):** Tested and packaged strictly for 64-bit `x86_64` (`amd64`) and `aarch64` (`arm64`).
+### A. Linux Distributions & Platforms — Supported vs. Not Supported
+
+> **Core Technical Requirement:** 64-bit Linux (`x86_64` / `amd64` or `aarch64` / `arm64`) with **`Qt >= 6.5`**, **`OpenSSL >= 3.0`**, and **`glibc`**.
+
+| Distribution / OS | Version / Release | Architectures | Supported? | Package / Reason |
+| :--- | :--- | :--- | :---: | :--- |
+| **Kali Linux** | Rolling (`2025.x` / `2026.x+`) | `amd64`, `arm64` | ✅ **Supported** | Prebuilt `.deb` (`1.1.0-1kali1`) & `./install.sh` (`Qt 6.8–6.11+`) |
+| **Debian** | `13` (`Trixie`) & `Testing` / `Sid` | `amd64`, `arm64` | ✅ **Supported** | Prebuilt `.deb` (`1.1.0-1.deb13u1`) & `./install.sh` (`Qt 6.8+`) |
+| **Debian** | `12` (`Bookworm`), `11` (`Bullseye`) & older | All | ❌ **Not Supported** | Ships `Qt 6.4.2` / `Qt 5.15` — missing `Qt 6.5+` `MultiEffect` & RHI APIs |
+| **Ubuntu** | `26.04 LTS` (`Resolute`) & newer | `amd64`, `arm64` | ✅ **Supported** | Prebuilt `.deb` (`1.1.0-1ubuntu1.26.04.1`) & `./install.sh` (`Qt 6.10+`) |
+| **Ubuntu** | `24.10`, `25.04`, `25.10` (Interim) | `amd64`, `arm64` | ✅ **Supported** | `./install.sh --from-source` (`Qt 6.6–6.8+`) |
+| **Ubuntu** | `24.04 LTS` (`Noble`), `22.04 LTS` (`Jammy`), `20.04` | All | ❌ **Not Supported** | Ships `Qt 6.4.2` / `Qt 6.2` — below minimum `Qt 6.5` baseline |
+| **Arch Linux** *(+ EndeavourOS, Manjaro, CachyOS, Garuda)* | Rolling | `x86_64`, `aarch64` | ✅ **Supported** | Prebuilt `.pkg.tar.zst` / `PKGBUILD` & `./install.sh` (`Qt 6.8–6.12+`) |
+| **Fedora Linux** *(Workstation & Spins)* | `40`, `41`, `42`, `43+` | `x86_64`, `aarch64` | ✅ **Supported** | Prebuilt `.rpm` / `rpmbuild` & `./install.sh` (`Qt 6.7–6.12+`) |
+| **openSUSE Tumbleweed** | Rolling | `x86_64`, `aarch64` | ✅ **Supported** | `./install.sh --from-source` (`CMake` + `Ninja`, `Qt 6.8+`) |
+| **openSUSE Leap** | `15.x` | All | ❌ **Not Supported** | Legacy Qt / compiler baseline below `Qt 6.5` / C++20 |
+| **Linux Mint** | `22.x` (`Noble` base), `21.x` (`Jammy`), `LMDE 6` (`Bookworm`) | All | ❌ **Not Supported** | Inherits `Qt 6.4.2` / `Qt 6.2` from Ubuntu 24.04 / Debian 12 *(future `LMDE 7` / `Mint 23` will be supported)* |
+| **Pop!_OS / Zorin OS / elementary OS** | `Pop!_OS 22.04 / 24.04`, `Zorin 17`, `elementary 8` | All | ❌ **Not Supported** | Based on Ubuntu `22.04` / `24.04` (`Qt < 6.5`) |
+| **RHEL / Rocky / AlmaLinux / CentOS Stream** | `8` & `9` | All | ❌ **Not Supported** | Enterprise repositories ship `Qt < 6.5` or omit `QtQuick.Effects` |
+| **NixOS** | `24.05+` / `unstable` | `x86_64`, `aarch64` | ⚠️ **Source Only** | Meets `Qt >= 6.6` & `OpenSSL >= 3.0` via manual CMake build; no official Nix flake bundled |
+| **Alpine Linux / Void (`musl`)** | All `musl` builds | All | ❌ **Not Supported** | Prebuilt packages target `glibc`; `musl` is untested |
+| **32-bit Linux OSes** *(e.g. 32-bit Raspberry Pi OS)* | Any distro on `i386`, `i686`, `armv7l` / `armhf` | 32-bit | ❌ **Not Supported** | 64-bit (`x86_64` / `amd64` and `aarch64` / `arm64`) only |
+| **Windows / macOS / Android / iOS / `*BSD`** | All versions | All | ❌ **Not Supported** | Strictly Linux-native (`Nearby` is Linux-only; `Remote` can exchange files with standard `magic-wormhole` clients; incompatible with AirDrop / Quick Share / SHAREit) |
 
 ### B. Workloads Where ZenDrop Is Not the Right Fit
 | Not Suitable For | Why | Recommended Alternative |

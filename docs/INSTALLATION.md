@@ -1,21 +1,29 @@
 # ZenDrop Installation, Setup, Lifecycle & Uninstallation Guide
 
-## 1. Supported Linux Distributions & Minimum Versions
+## 1. Linux Distribution Compatibility Matrix (Supported vs. Not Supported)
 
-| Distribution | Tested Release | Architectures | Minimum Qt / OpenSSL | Package Format | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Kali Linux** | Rolling (`2026.4`) | `amd64`, `arm64` | Qt `6.11.2`, OpenSSL `3.6.5` | Native `.deb` (`1.1.0-1kali1`) | Verified |
-| **Debian Stable** | `13` (`trixie`) | `amd64`, `arm64` | Qt `6.8.2`, OpenSSL `3.5.10` | Native `.deb` (`1.1.0-1~deb13u1`) | Verified |
-| **Ubuntu LTS** | `26.04.1 LTS` (`resolute`) | `amd64`, `arm64` | Qt `6.10.2`, OpenSSL `3.5.5` | Native `.deb` (`1.1.0-1ubuntu1~26.04.1`) | Verified |
-| **Arch Linux** | Rolling | `x86_64` (`aarch64` spec) | Qt `6.12.1`, OpenSSL `4.1.1` | `PKGBUILD` / `.pkg.tar.zst` | Verified |
-| **Fedora Linux** | `42` & `45` | `x86_64` (`aarch64` spec) | Qt `6.8–6.12`, OpenSSL `3.2–4.0` | Native `.rpm` (`1.1.0-1.fc*`) | Verified |
+> **Minimum Baseline:** 64-bit Linux (`x86_64` / `amd64` or `aarch64` / `arm64`) with **`Qt >= 6.5`**, **`OpenSSL >= 3.0`**, and **`glibc`**.
 
-> **Minimum Baseline (`Qt >= 6.5`):** ZenDrop requires `Qt >= 6.5` (for `QtQuick.Effects` `MultiEffect` and `QStyleHints::colorScheme`) and `OpenSSL >= 3.0`.
+| Distribution / OS | Version / Release | Architectures | Supported? | Package / Reason |
+| :--- | :--- | :--- | :---: | :--- |
+| **Kali Linux** | Rolling (`2025.x` / `2026.x+`) | `amd64`, `arm64` | ✅ **Supported** | Native `.deb` (`1.1.0-1kali1`) & `./install.sh` (`Qt 6.8–6.11+`) |
+| **Debian** | `13` (`Trixie`) & `Testing` / `Sid` | `amd64`, `arm64` | ✅ **Supported** | Native `.deb` (`1.1.0-1.deb13u1`) & `./install.sh` (`Qt 6.8+`) |
+| **Debian** | `12` (`Bookworm`), `11` (`Bullseye`) & older | All | ❌ **Not Supported** | Ships `Qt 6.4.2` / `Qt 5.15` — missing `Qt 6.5+` `MultiEffect` & RHI APIs |
+| **Ubuntu** | `26.04 LTS` (`Resolute`) & newer | `amd64`, `arm64` | ✅ **Supported** | Native `.deb` (`1.1.0-1ubuntu1.26.04.1`) & `./install.sh` (`Qt 6.10+`) |
+| **Ubuntu** | `24.10`, `25.04`, `25.10` (Interim) | `amd64`, `arm64` | ✅ **Supported** | `./install.sh --from-source` (`Qt 6.6–6.8+`) |
+| **Ubuntu** | `24.04 LTS` (`Noble`), `22.04 LTS` (`Jammy`), `20.04` | All | ❌ **Not Supported** | Ships `Qt 6.4.2` / `Qt 6.2` — below minimum `Qt 6.5` baseline |
+| **Arch Linux** *(+ EndeavourOS, Manjaro, CachyOS, Garuda)* | Rolling | `x86_64`, `aarch64` | ✅ **Supported** | `PKGBUILD` / `.pkg.tar.zst` & `./install.sh` (`Qt 6.8–6.12+`) |
+| **Fedora Linux** *(Workstation & Spins)* | `40`, `41`, `42`, `43+` | `x86_64`, `aarch64` | ✅ **Supported** | Native `.rpm` / `rpmbuild` & `./install.sh` (`Qt 6.7–6.12+`) |
+| **openSUSE Tumbleweed** | Rolling | `x86_64`, `aarch64` | ✅ **Supported** | `./install.sh --from-source` (`CMake` + `Ninja`, `Qt 6.8+`) |
+| **openSUSE Leap** | `15.x` | All | ❌ **Not Supported** | Legacy Qt / compiler baseline below `Qt 6.5` / C++20 |
+| **Linux Mint** | `22.x` (`Noble`), `21.x` (`Jammy`), `LMDE 6` (`Bookworm`) | All | ❌ **Not Supported** | Inherits `Qt 6.4.2` / `Qt 6.2` *(future `LMDE 7` / `Mint 23` will be supported)* |
+| **Pop!_OS / Zorin OS / elementary OS** | `Pop!_OS 22.04 / 24.04`, `Zorin 17`, `elementary 8` | All | ❌ **Not Supported** | Based on Ubuntu `22.04` / `24.04` (`Qt < 6.5`) |
+| **RHEL / Rocky / AlmaLinux / CentOS Stream** | `8` & `9` | All | ❌ **Not Supported** | Enterprise repositories ship `Qt < 6.5` or omit `QtQuick.Effects` |
+| **NixOS** | `24.05+` / `unstable` | `x86_64`, `aarch64` | ⚠️ **Source Only** | Manual CMake source build supported; no official Nix flake bundled |
+| **Alpine Linux / Void (`musl`)** | All `musl` builds | All | ❌ **Not Supported** | Prebuilt packages target `glibc`; `musl` is untested |
+| **32-bit Linux OSes** *(e.g. 32-bit Raspberry Pi OS)* | `i386`, `i686`, `armv7l` / `armhf` | 32-bit | ❌ **Not Supported** | 64-bit (`amd64` / `x86_64` and `arm64` / `aarch64`) only |
+| **Windows / macOS / Android / iOS / `*BSD`** | All versions | All | ❌ **Not Supported** | Strictly Linux-native (`Remote` mode interoperates with standard `magic-wormhole` clients; incompatible with AirDrop / Quick Share / SHAREit) |
 
-### Not Suitable / Unsupported Environments
-- **Non-Linux OSes:** Windows, macOS, Android, iOS, and `*BSD` are not supported natively (`Nearby` TLS 1.3 LAN is Linux-to-Linux; non-Linux peers can only interoperate via standard **Magic Wormhole** clients in `Remote` mode). Not compatible with Apple AirDrop, Android Quick Share, or Windows Nearby Sharing.
-- **Older Linux Releases Below `Qt 6.5`:** Debian 12 (`bookworm`, Qt 6.4), Ubuntu 24.04 LTS (`noble`, Qt 6.4), Ubuntu 22.04 LTS (`jammy`), Linux Mint 21/22, and RHEL / Rocky / AlmaLinux 8 & 9 are **not suitable** — do not mix unstable repositories onto older LTS installations.
-- **32-bit Architectures:** `i386` and `armv7l` / `armhf` are unsupported (`amd64` / `x86_64` and `arm64` / `aarch64` only).
 - **Non-Target Workloads:** Not intended for continuous two-way folder sync (`Syncthing`), unattended cron/server backups (`rsync`/`sftp`), multi-hundred-GB WAN transfers over public volunteer Wormhole relays, or IP-anonymous darknet sharing (`OnionShare`).
 
 ---
