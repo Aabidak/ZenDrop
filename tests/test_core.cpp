@@ -2813,6 +2813,19 @@ int main(int argc, char* argv[]) {
                   !EnvironmentDetector::isSnapshotAllowedByLockPolicy(),
                   "st6_28_unreliable_lock_state_conservatively_disables_desktop_snapshot");
             qunsetenv("ZENDROP_TEST_LOCK_STATE");
+
+            // Regression: systemd --user services (zendrop.service) lack XDG_SESSION_ID; verify
+            // org.freedesktop.login1.User.Display still resolves authoritative lock state when active!
+            if (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") || !qEnvironmentVariableIsEmpty("DISPLAY")) {
+                const QByteArray savedSid = qgetenv("XDG_SESSION_ID");
+                qputenv("XDG_SESSION_ID", "__nonexistent_session__");
+                bool relLive = false;
+                const bool lockedLive = EnvironmentDetector::isSessionLocked(&relLive);
+                if (savedSid.isEmpty()) qunsetenv("XDG_SESSION_ID");
+                else qputenv("XDG_SESSION_ID", savedSid);
+                check(!lockedLive && relLive && EnvironmentDetector::isSnapshotAllowedByLockPolicy(),
+                      "st6_28b_systemd_user_service_resolves_logind_user_display_lock_state");
+            }
         }
 
         // ST6_30..ST6_35: High-Contrast Persistence & 12-DE + Headless Environment Classification Matrix

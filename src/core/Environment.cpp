@@ -1,5 +1,6 @@
 #include "Environment.h"
 
+#include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
@@ -599,6 +600,46 @@ bool EnvironmentDetector::isSessionLocked(bool* reliableOut) {
                 const QDBusReply<QDBusObjectPath> repPid = sysBus.call(getByPid, QDBus::Block, 200);
                 if (repPid.isValid())
                     sessPath = repPid.value().path();
+            }
+            // Fallback for systemd --user background services (e.g. zendrop.service running inside
+            // user@UID.service outside session-N.scope, where XDG_SESSION_ID is unset and GetSessionByPID
+            // returns NoSessionForPID): query org.freedesktop.login1.User.Display for ::getuid()!
+            if (sessPath.isEmpty()) {
+                QDBusMessage getUser = QDBusMessage::createMethodCall(
+                    QStringLiteral("org.freedesktop.login1"),
+                    QStringLiteral("/org/freedesktop/login1"),
+                    QStringLiteral("org.freedesktop.login1.Manager"),
+                    QStringLiteral("GetUser"));
+                getUser.setAutoStartService(false);
+                getUser << static_cast<uint>(::getuid());
+                const QDBusReply<QDBusObjectPath> userRep = sysBus.call(getUser, QDBus::Block, 200);
+                if (userRep.isValid() && !userRep.value().path().isEmpty()) {
+                    QDBusMessage getDisp = QDBusMessage::createMethodCall(
+                        QStringLiteral("org.freedesktop.login1"),
+                        userRep.value().path(),
+                        QStringLiteral("org.freedesktop.DBus.Properties"),
+                        QStringLiteral("Get"));
+                    getDisp.setAutoStartService(false);
+                    getDisp << QStringLiteral("org.freedesktop.login1.User") << QStringLiteral("Display");
+                    const QDBusMessage dispRep = sysBus.call(getDisp, QDBus::Block, 200);
+                    if (dispRep.type() == QDBusMessage::ReplyMessage && !dispRep.arguments().isEmpty()) {
+                        QVariant dv = dispRep.arguments().first();
+                        if (dv.canConvert<QDBusVariant>())
+                            dv = dv.value<QDBusVariant>().variant();
+                        if (dv.canConvert<QDBusArgument>()) {
+                            const QDBusArgument arg = dv.value<QDBusArgument>();
+                            if (arg.currentType() == QDBusArgument::StructureType) {
+                                QString dispSid;
+                                QDBusObjectPath dispObj;
+                                arg.beginStructure();
+                                arg >> dispSid >> dispObj;
+                                arg.endStructure();
+                                if (!dispObj.path().isEmpty() && dispObj.path() != QLatin1String("/"))
+                                    sessPath = dispObj.path();
+                            }
+                        }
+                    }
+                }
             }
             if (!sessPath.isEmpty()) {
                 QDBusMessage getProp = QDBusMessage::createMethodCall(

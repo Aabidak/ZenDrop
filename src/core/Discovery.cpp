@@ -376,6 +376,7 @@ void DiscoveryService::sendMulticastBeacon(bool goodbye) {
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     if (!m_beaconSender) {
         m_beaconSender = new QUdpSocket(this);
+        m_beaconSender->bind(QHostAddress::AnyIPv4, 0, QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
         m_beaconSender->setSocketOption(QAbstractSocket::MulticastTtlOption, 1);
         m_beaconSender->setSocketOption(QAbstractSocket::MulticastLoopbackOption, 1);
     }
