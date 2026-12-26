@@ -24,22 +24,23 @@
 
 1. [Overview & Key Features](#1-overview--key-features)
 2. [Architecture & Desktop Compatibility](#2-architecture--desktop-compatibility)
-3. [Installation Guide](#3-installation-guide)
+3. [When ZenDrop Is Not Suitable (Unsupported Systems & Use Cases)](#3-when-zendrop-is-not-suitable-unsupported-systems--use-cases)
+4. [Installation Guide](#4-installation-guide)
    - [Option A: One-Command Universal Installer (Recommended)](#option-a-one-command-universal-installer-recommended)
    - [Option B: Prebuilt Native Packages (Kali, Debian, Ubuntu, Arch, Fedora)](#option-b-prebuilt-native-packages-kali-debian-ubuntu-arch-fedora)
    - [Option C: Build & Install from Source](#option-c-build--install-from-source)
-4. [Initial Setup & Always-On Background Receiver (`~15 MiB` RAM)](#4-initial-setup--always-on-background-receiver-15-mib-ram)
-5. [Network & Firewall Setup](#5-network--firewall-setup)
-6. [How to Use ZenDrop (GUI, File Manager & CLI)](#6-how-to-use-zendrop-gui-file-manager--cli)
+5. [Initial Setup & Always-On Background Receiver (`~15 MiB` RAM)](#5-initial-setup--always-on-background-receiver-15-mib-ram)
+6. [Network & Firewall Setup](#6-network--firewall-setup)
+7. [How to Use ZenDrop (GUI, File Manager & CLI)](#7-how-to-use-zendrop-gui-file-manager--cli)
    - [Nearby LAN Sharing (Files, Folders, Text & Clipboard)](#a-nearby-lan-sharing-files-folders-text--clipboard)
    - [QR Code & Direct Local IP Pairing](#b-qr-code--direct-local-ip-pairing)
    - [Remote Internet Sharing (Magic Wormhole One-Time Codes)](#c-remote-internet-sharing-magic-wormhole-one-time-codes)
    - [Right-Click File Manager Integration ("Share with ZenDrop")](#d-right-click-file-manager-integration-share-with-zendrop)
    - [Headless & Terminal CLI Reference](#e-headless--terminal-cli-reference)
-7. [Security & Privacy Model](#7-security--privacy-model)
-8. [Troubleshooting](#8-troubleshooting)
-9. [Uninstallation](#9-uninstallation)
-10. [Documentation Index & License](#10-documentation-index--license)
+8. [Security & Privacy Model](#8-security--privacy-model)
+9. [Troubleshooting](#9-troubleshooting)
+10. [Uninstallation](#10-uninstallation)
+11. [Documentation Index & License](#11-documentation-index--license)
 
 ---
 
@@ -92,7 +93,30 @@ ZenDrop never fakes unsupported compositor features. Run `zendrop status` to ins
 
 ---
 
-## 3. Installation Guide
+## 3. When ZenDrop Is Not Suitable (Unsupported Systems & Use Cases)
+
+Before installing, review where ZenDrop **is not suitable** so you can choose the right tool for your environment:
+
+### A. Unsupported Operating Systems, Distros & Hardware
+- **Non-Linux Platforms (`Windows`, `macOS`, `Android`, `iOS`, `*BSD`):** ZenDrop `v1.1.0` is strictly Linux-native (built on Linux `SO_PEERCRED` sockets, XDG, Wayland/X11, and D-Bus). Note: in **Remote** mode, ZenDrop speaks standard wire-compatible **Magic Wormhole**, so non-Linux peers can still exchange single files using a standard `magic-wormhole` client, whereas **Nearby LAN (`ZDRP v1`)** is Linux-to-Linux only.
+- **Proprietary Ecosystem Drop Protocols:** ZenDrop is **not compatible** with Apple AirDrop, Google/Android Quick Share, Windows Nearby Sharing, or SHAREit.
+- **Older Linux Distributions Below `Qt 6.5` / `OpenSSL 3.0`:**
+  - **Not supported on:** Debian 12 (`bookworm`, Qt 6.4.2), Ubuntu 24.04 LTS (`noble`, Qt 6.4.2), Ubuntu 22.04 LTS (`jammy`), Linux Mint 21/22, or RHEL / Rocky / AlmaLinux 8 & 9.
+  - *Why:* ZenDrop relies on native Qt 6.5+ `QtQuick.Effects` (`MultiEffect`), Qt 6 RHI `.qsb` shaders, and modern C++20 APIs. Do not force-mix unstable repositories onto older LTS distributions.
+- **32-bit Legacy Architectures (`i386`, `armv7l` / `armhf`):** Tested and packaged strictly for 64-bit `x86_64` (`amd64`) and `aarch64` (`arm64`).
+
+### B. Workloads Where ZenDrop Is Not the Right Fit
+| Not Suitable For | Why | Recommended Alternative |
+| :--- | :--- | :--- |
+| **Continuous Folder Sync or Cloud Backup** | ZenDrop is built for intentional, interactive peer-to-peer transfers with explicit consent — not continuous background folder mirroring. | `Syncthing`, `Nextcloud`, `restic` |
+| **Unattended Automated Server / Cron Pipelines** | Every transfer enforces interactive authentication (TLS 1.3 mTLS SAS/trust or one-time SPAKE2 codes) and recipient consent by default. | `rsync` over SSH, `sftp`, `rclone` |
+| **Multi-Hundred-GB WAN Transfers via Public Relays** | Default community Magic Wormhole relays (`transit.magic-wormhole.io`) are volunteer-run with **no uptime SLA or unlimited bandwidth guarantee**. | Direct LAN (`Nearby`), self-hosted Wormhole relay, or `rsync`/` croc`/S3 |
+| **IP-Anonymous / Darknet File Sharing** | Payloads and filenames are end-to-end encrypted, **but** LAN peers and transit relay servers necessarily observe connecting IP addresses and encrypted byte volume. | `OnionShare` over Tor |
+| **Fullscreen Water-Ripple Refraction (`Tier A`) on GNOME Wayland** | GNOME `Mutter` intentionally omits `zwlr_layer_shell_v1` and `zwlr_screencopy_manager_v1`; ZenDrop falls back cleanly to `Tier C` native notifications instead of faking overlays. | `Hyprland`, `Sway`, or composited `Xfce` for full `Tier A` optical effects |
+
+---
+
+## 4. Installation Guide
 
 > **System Requirements:** Linux (`x86_64` / `amd64` or `aarch64` / `arm64`), `Qt >= 6.5`, and `OpenSSL >= 3.0` (e.g., Kali Rolling, Debian 13 `trixie`+, Ubuntu 26.04 LTS+, Arch Linux, Fedora 42+).
 
@@ -205,7 +229,7 @@ sudo cmake --install build
 
 ---
 
-## 4. Initial Setup & Always-On Background Receiver (`~15 MiB` RAM)
+## 5. Initial Setup & Always-On Background Receiver (`~15 MiB` RAM)
 
 ### Standard First Launch (GUI)
 Launch **ZenDrop** from your desktop application launcher or run:
@@ -247,7 +271,7 @@ zendrop status
 
 ---
 
-## 5. Network & Firewall Setup
+## 6. Network & Firewall Setup
 
 - **Remote Internet Sharing (Magic Wormhole)** requires **zero inbound firewall ports** — it uses outbound WebSocket (`443`) and outbound/P2P TCP (`4001`).
 - **Nearby LAN Sharing** uses mDNS (`5353/udp`), ZenDrop LAN multicast (`41927/udp`), and a TLS 1.3 TCP listener. If you run a strict local firewall (`ufw` or `firewalld`), pin a fixed TCP port and allow LAN traffic:
@@ -270,7 +294,7 @@ sudo firewall-cmd --reload
 
 ---
 
-## 6. How to Use ZenDrop (GUI, File Manager & CLI)
+## 7. How to Use ZenDrop (GUI, File Manager & CLI)
 
 ### A. Nearby LAN Sharing (Files, Folders, Text & Clipboard)
 1. Connect both computers to the same Wi-Fi, Ethernet, or phone hotspot.
@@ -341,7 +365,7 @@ zendrop settings set frostedBlurStrength 1.15
 
 ---
 
-## 7. Security & Privacy Model
+## 8. Security & Privacy Model
 
 | Layer | Implementation |
 | :--- | :--- |
@@ -353,7 +377,7 @@ zendrop settings set frostedBlurStrength 1.15
 
 ---
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 - **Device not showing up in Nearby list?**
   1. Confirm the receiver has **Visible to Nearby Devices** turned **On** (`zendrop status` should show `"discoverable": true` and `"running": true`).
@@ -370,7 +394,7 @@ See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for detailed diagnostics.
 
 ---
 
-## 9. Uninstallation
+## 10. Uninstallation
 
 ```bash
 # Cleanly stop service, remove file-manager menus, and uninstall binary/package
@@ -384,7 +408,7 @@ See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for detailed diagnostics.
 
 ---
 
-## 10. Documentation Index & License
+## 11. Documentation Index & License
 
 - [Installation, Lifecycle & Uninstallation Guide](docs/INSTALLATION.md)
 - [User Guide (Nearby, Remote, QR Pairing & Accessibility)](docs/USER_GUIDE.md)

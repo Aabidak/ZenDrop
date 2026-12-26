@@ -10,7 +10,13 @@
 | **Arch Linux** | Rolling | `x86_64` (`aarch64` spec) | Qt `6.12.1`, OpenSSL `4.1.1` | `PKGBUILD` / `.pkg.tar.zst` | Verified |
 | **Fedora Linux** | `42` & `45` | `x86_64` (`aarch64` spec) | Qt `6.8–6.12`, OpenSSL `3.2–4.0` | Native `.rpm` (`1.1.0-1.fc*`) | Verified |
 
-> **Minimum Baseline (`Qt >= 6.5`):** ZenDrop requires `Qt >= 6.5` (for `QtQuick.Effects` `MultiEffect` and `QStyleHints::colorScheme`) and `OpenSSL >= 3.0`. Legacy releases shipping Qt 6.4 (such as Debian 12 `bookworm` or Ubuntu 24.04 `noble`) are below the minimum Qt 6.5 baseline.
+> **Minimum Baseline (`Qt >= 6.5`):** ZenDrop requires `Qt >= 6.5` (for `QtQuick.Effects` `MultiEffect` and `QStyleHints::colorScheme`) and `OpenSSL >= 3.0`.
+
+### Not Suitable / Unsupported Environments
+- **Non-Linux OSes:** Windows, macOS, Android, iOS, and `*BSD` are not supported natively (`Nearby` TLS 1.3 LAN is Linux-to-Linux; non-Linux peers can only interoperate via standard **Magic Wormhole** clients in `Remote` mode). Not compatible with Apple AirDrop, Android Quick Share, or Windows Nearby Sharing.
+- **Older Linux Releases Below `Qt 6.5`:** Debian 12 (`bookworm`, Qt 6.4), Ubuntu 24.04 LTS (`noble`, Qt 6.4), Ubuntu 22.04 LTS (`jammy`), Linux Mint 21/22, and RHEL / Rocky / AlmaLinux 8 & 9 are **not suitable** — do not mix unstable repositories onto older LTS installations.
+- **32-bit Architectures:** `i386` and `armv7l` / `armhf` are unsupported (`amd64` / `x86_64` and `arm64` / `aarch64` only).
+- **Non-Target Workloads:** Not intended for continuous two-way folder sync (`Syncthing`), unattended cron/server backups (`rsync`/`sftp`), multi-hundred-GB WAN transfers over public volunteer Wormhole relays, or IP-anonymous darknet sharing (`OnionShare`).
 
 ---
 
