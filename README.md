@@ -18,10 +18,20 @@
   <img src="https://img.shields.io/badge/tests-255%2F255%20passing-22c55e?style=flat-square" alt="255/255 Tests Passing" />
 </p>
 
+<p align="center">
+  <img src="assets/media/zendrop-liquid-glass-demo.gif" width="860" alt="ZenDrop 144 Hz Liquid-Glass Water-Ripple Refraction & Frosted Transfer Overlay Demo" />
+</p>
+
+<p align="center">
+  <em>Live <code>TIER_A</code> Hyprland / Wayland capture: fullscreen optical liquid-glass water-ripple refraction, top-center frosted incoming approval card (TLS 1.3 + 6-digit SAS), and encrypted peer connection wave.</em><br/>
+  <strong>🎬 <a href="assets/media/zendrop-liquid-glass-demo.mp4">Watch Full 60 FPS HD Video (MP4)</a></strong> · <a href="#visual-showcase--effects--ui-gallery">Browse UI &amp; Effects Gallery ↓</a>
+</p>
+
 ---
 
 ## Table of Contents
 
+- [Visual Showcase — Effects & UI Gallery](#visual-showcase--effects--ui-gallery)
 1. [Overview & Key Features](#1-overview--key-features)
 2. [Architecture & Desktop Compatibility](#2-architecture--desktop-compatibility)
 3. [When ZenDrop Is Not Suitable (Unsupported Systems & Use Cases)](#3-when-zendrop-is-not-suitable-unsupported-systems--use-cases)
@@ -41,6 +51,49 @@
 9. [Troubleshooting](#9-troubleshooting)
 10. [Uninstallation](#10-uninstallation)
 11. [Documentation Index & License](#11-documentation-index--license)
+
+---
+
+## Visual Showcase — Effects & UI Gallery
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/media/zendrop-effect-overlay.png"><img src="assets/media/zendrop-effect-overlay.png" alt="Liquid-Glass Water-Ripple & Frosted Approval Overlay" /></a><br/>
+      <strong>Tier A Liquid-Glass Overlay &amp; Frosted Card</strong><br/>
+      <sub>Fullscreen <code>zwlr_screencopy_v1</code> caustic refraction wave with top-center translucent approval card, file preview list, and 6-digit SAS verification code.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/media/zendrop-ui-nearby.png"><img src="assets/media/zendrop-ui-nearby.png" alt="Nearby Radar Discovery UI" /></a><br/>
+      <strong>Nearby Radar Discovery (LAN TLS 1.3)</strong><br/>
+      <sub>Zero-config mDNS &amp; LAN multicast peer discovery with Radar/List views, one-click Discoverable switch, Local IP connect, and QR pairing.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/media/zendrop-ui-remote.png"><img src="assets/media/zendrop-ui-remote.png" alt="Remote Magic Wormhole Sharing UI" /></a><br/>
+      <strong>Remote Sharing (Magic Wormhole SPAKE2)</strong><br/>
+      <sub>End-to-end encrypted cross-network transfers using human-readable one-time codes with Direct P2P TCP + NaCl SecretBox encrypted relay fallback.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/media/zendrop-ui-send.png"><img src="assets/media/zendrop-ui-send.png" alt="Send Files Queue UI" /></a><br/>
+      <strong>Send Files, Folders &amp; Clipboard</strong><br/>
+      <sub>Multi-item transfer staging with instant switching between encrypted Nearby LAN delivery and Remote one-time invitation sharing.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/media/zendrop-ui-transfers.png"><img src="assets/media/zendrop-ui-transfers.png" alt="Transfers & SHA-256 Verified History UI" /></a><br/>
+      <strong>Transfers &amp; SHA-256 Verified History</strong><br/>
+      <sub>Unified queue and searchable history across Nearby TLS 1.3 and Remote Magic Wormhole sessions with per-transfer SHA-256 verification badges.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/media/zendrop-ui-settings.png"><img src="assets/media/zendrop-ui-settings.png" alt="Settings & Liquid-Glass Effects Controls UI" /></a><br/>
+      <strong>Settings &amp; Liquid-Glass Controls</strong><br/>
+      <sub>Live desktop tier detection (<code>TIER_A</code>), Wallpaper/System/Dark/Light themes, timing presets, refraction &amp; frosted blur sliders, and built-in live preview triggers.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
