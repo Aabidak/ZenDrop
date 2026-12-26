@@ -23,9 +23,9 @@ Build-Depends:
  libwayland-dev,
  libwayland-bin,
  libsodium28 <!nocheck> | libsodium27 <!nocheck> | libsodium26 <!nocheck> | libsodium23 <!nocheck> | libsodium-dev <!nocheck>
-Homepage: https://github.com/zendrop-project/zendrop
-Vcs-Browser: https://github.com/zendrop-project/zendrop
-Vcs-Git: https://github.com/zendrop-project/zendrop.git
+Homepage: https://github.com/Aabidak/ZenDrop
+Vcs-Browser: https://github.com/Aabidak/ZenDrop
+Vcs-Git: https://github.com/Aabidak/ZenDrop.git
 
 Package: zendrop
 Architecture: any

@@ -4,8 +4,8 @@ Release:        1%{?dist}
 Summary:        Universal Linux nearby (TLS 1.3) and remote (Magic Wormhole) file sharing
 
 License:        Apache-2.0 AND MIT AND CC0-1.0
-URL:            https://github.com/zendrop-project/zendrop
-Source0:        https://github.com/zendrop-project/zendrop/archive/v%{version}/%{name}-%{version}.tar.gz
+URL:            https://github.com/Aabidak/ZenDrop
+Source0:        https://github.com/Aabidak/ZenDrop/archive/v%{version}/%{name}-%{version}.tar.gz
 
 BuildRequires:  cmake >= 3.22
 BuildRequires:  ninja-build

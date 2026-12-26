@@ -1,7 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: zendrop
 Upstream-Contact: ZenDrop Maintainers <packaging@zendrop.invalid>
-Source: https://github.com/zendrop-project/zendrop
+Source: https://github.com/Aabidak/ZenDrop
 
 Files: *
 Copyright: 2026 ZenDrop Contributors

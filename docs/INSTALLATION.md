@@ -1,4 +1,4 @@
-# ZenDrop Installation, Lifecycle & Uninstallation Guide
+# ZenDrop Installation, Setup, Lifecycle & Uninstallation Guide
 
 ## 1. Supported Linux Distributions & Minimum Versions
 
@@ -10,118 +10,140 @@
 | **Arch Linux** | Rolling | `x86_64` (`aarch64` spec) | Qt `6.12.1`, OpenSSL `4.1.1` | `PKGBUILD` / `.pkg.tar.zst` | Verified |
 | **Fedora Linux** | `42` & `45` | `x86_64` (`aarch64` spec) | Qt `6.8–6.12`, OpenSSL `3.2–4.0` | Native `.rpm` (`1.1.0-1.fc*`) | Verified |
 
-> **Minimum Release Note (`Qt >= 6.5`):** ZenDrop requires `Qt >= 6.5` (for `QtQuick.Effects` `MultiEffect` and `QStyleHints::colorScheme`) and `OpenSSL >= 3.0`. Legacy releases shipping Qt 6.4 (such as Debian 12 `bookworm` or Ubuntu 24.04 `noble`) are below the minimum Qt 6.5 baseline; do not mix unstable or cross-distro repositories onto those systems.
+> **Minimum Baseline (`Qt >= 6.5`):** ZenDrop requires `Qt >= 6.5` (for `QtQuick.Effects` `MultiEffect` and `QStyleHints::colorScheme`) and `OpenSSL >= 3.0`. Legacy releases shipping Qt 6.4 (such as Debian 12 `bookworm` or Ubuntu 24.04 `noble`) are below the minimum Qt 6.5 baseline.
 
 ---
 
-## 2. Standard Installation Experience
+## 2. Installation Methods
 
-### A. Debian, Kali Linux & Ubuntu LTS (Signed APT Repository)
-
-Once an authorized ZenDrop APT repository is configured with a repository-scoped `Signed-By` keyring (never global `apt-key`):
+### A. One-Command Universal Installer (`install.sh`)
 
 ```bash
-# 1. Install the repository signing keyring package (or place the public .gpg key in /usr/share/keyrings/)
-sudo install -d -m 0755 /usr/share/keyrings
-sudo cp zendrop-archive-keyring.gpg /usr/share/keyrings/zendrop-archive-keyring.gpg
-sudo chmod 0644 /usr/share/keyrings/zendrop-archive-keyring.gpg
+git clone https://github.com/Aabidak/ZenDrop.git
+cd ZenDrop
 
-# 2. Add a repository-scoped DEB822 source definition (replace SUITE with kali-rolling, trixie, or resolute)
-sudo tee /etc/apt/sources.list.d/zendrop.sources >/dev/null <<'EOF'
-Types: deb
-URIs: https://apt.example.invalid/zendrop
-Suites: trixie
-Components: main
-Architectures: amd64 arm64
-Signed-By: /usr/share/keyrings/zendrop-archive-keyring.gpg
-EOF
+# Standard privacy-first install (background listener remains opt-in):
+./install.sh
 
-# 3. Update package index and install ZenDrop
-sudo apt update
-sudo apt install zendrop
+# Full desktop setup (enables ~15 MiB always-on background receiver + file-manager menus):
+./install.sh --enable-background --integrate-fm
+
+# Rootless user-space install into ~/.local:
+./install.sh --user --from-source
 ```
 
-### B. Direct Local `.deb` Installation
+### B. Direct Prebuilt Release Packages (`v1.1.0`)
 
-```bash
-sha256sum -c SHA256SUMS
-sudo apt install ./zendrop_1.1.0-1_amd64.deb
-```
+Download your distribution's package and `SHA256SUMS` from [GitHub Releases (`v1.1.0`)](https://github.com/Aabidak/ZenDrop/releases/tag/v1.1.0):
 
-### C. Arch Linux (`makepkg` / Pacman)
-
-```bash
-cd packaging/arch
-makepkg -si
-```
-
-### D. Fedora Linux (`dnf` / RPM)
-
-```bash
-sudo dnf install ./zendrop-1.1.0-1.fc45.x86_64.rpm
-```
+- **Kali Linux Rolling (`amd64`):**
+  ```bash
+  curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop_1.1.0-1kali1_amd64.deb
+  curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/SHA256SUMS
+  grep "zendrop_1.1.0-1kali1_amd64.deb" SHA256SUMS | sha256sum -c -
+  sudo apt update && sudo apt install -y ./zendrop_1.1.0-1kali1_amd64.deb
+  ```
+- **Debian 13 (`amd64` / `arm64`):**
+  ```bash
+  curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop_1.1.0-1~deb13u1_amd64.deb
+  curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/SHA256SUMS
+  grep "zendrop_1.1.0-1~deb13u1_amd64.deb" SHA256SUMS | sha256sum -c -
+  sudo apt update && sudo apt install -y ./zendrop_1.1.0-1~deb13u1_amd64.deb
+  ```
+- **Ubuntu 26.04 LTS (`amd64`):**
+  ```bash
+  curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop_1.1.0-1ubuntu1~26.04.1_amd64.deb
+  curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/SHA256SUMS
+  grep "zendrop_1.1.0-1ubuntu1~26.04.1_amd64.deb" SHA256SUMS | sha256sum -c -
+  sudo apt update && sudo apt install -y ./zendrop_1.1.0-1ubuntu1~26.04.1_amd64.deb
+  ```
+- **Arch Linux (`x86_64`):**
+  ```bash
+  curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop-1.1.0-1-x86_64.pkg.tar.zst
+  sudo pacman -U zendrop-1.1.0-1-x86_64.pkg.tar.zst
+  ```
+- **Fedora (`x86_64`):**
+  ```bash
+  curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop-1.1.0-1.fc45.x86_64.rpm
+  sudo dnf install -y ./zendrop-1.1.0-1.fc45.x86_64.rpm
+  ```
 
 ---
 
-## 3. First Launch & Privacy-First Lifecycle
+## 3. First Launch, Always-On Background Service & File Manager Menus
 
-After installation:
-
+### Standard First Launch
 ```bash
 zendrop
 ```
+- **Zero Post-Install Listeners by Default:** Installing a `.deb`, `.rpm`, or `.pkg.tar.zst` package starts **zero** daemons and opens **zero** ports until you complete first-launch onboarding (or pass `--enable-background` to `./install.sh`).
+- **Desktop Launcher:** ZenDrop registers under `Network` / `FileTransfer` with the **Negative-Space Z** icon.
 
-- **Zero Post-Install Listeners or Daemons:** Installing the `zendrop` package starts **zero** systemd services, registers **zero** autostart entries, and opens **zero** network sockets.
-- **Accessible First-Launch Onboarding:** Launching `zendrop` for the first time opens the keyboard- and screen-reader-accessible onboarding screen (`Device display name`, `Device icon`, `Received files folder`, opt-in `Make this device discoverable`, and `Liquid-glass connection animation`). No TCP or UDP network listener is opened until you click **Start Using ZenDrop** (or explicitly run `zendrop receive`).
-- **Desktop Menu Discovery:** ZenDrop appears immediately in standard XDG application launchers (`Network` / `FileTransfer`) with the **Negative-Space Z** icon.
-- **Optional File Manager Context Menus (`"Share with ZenDrop"`):**
+### Always-On Lightweight Background Receiver (`~15–21 MiB` PSS)
+To receive incoming nearby files anytime via the top-center frosted-glass **Accept / Decline** banner without opening the ZenDrop window:
+
+```bash
+zendrop settings set onboardingCompleted true
+zendrop settings set discoverable true
+zendrop settings set backgroundReceiving true
+zendrop settings set autoStart true
+
+mkdir -p ~/.config/systemd/user
+cp packaging/systemd/zendrop.service ~/.config/systemd/user/zendrop.service
+systemctl --user daemon-reload
+systemctl --user enable --now zendrop.service
+```
+
+### File-Manager Right-Click Integration (`"Share with ZenDrop"`)
+```bash
+# Enable across detected file managers (Thunar, Dolphin, Nautilus, Nemo, Caja, PCManFM, PCManFM-Qt, COSMIC Files, EFM):
+zendrop integrate install --fm auto
+
+# Inspect status:
+zendrop integrate status
+```
+
+---
+
+## 4. Firewall Configuration (Optional — Strict Local Firewalls)
+
+- **Remote Internet Sharing** works out of the box with zero inbound port rules.
+- **Nearby LAN Sharing** uses mDNS (`5353/udp`), ZenDrop LAN multicast (`41927/udp`), and a local TLS 1.3 TCP port. To bind a deterministic TCP port (e.g. `44550`):
   ```bash
-  # Enable for all detected file managers on your system:
-  zendrop integrate install --fm auto
-
-  # Check status across all 9 supported file managers:
-  zendrop integrate status
+  zendrop settings set listenPort 44550
+  systemctl --user restart zendrop.service 2>/dev/null || true
+  sudo ufw allow 5353/udp
+  sudo ufw allow 41927/udp
+  sudo ufw allow 44550/tcp
   ```
-- **Background Receiving & Autostart (Strictly Opt-In):**
-  - By default (`backgroundReceiving = false`), closing the ZenDrop window exits completely (`0` resident processes, `0` RAM).
-  - Enabling **Background Receiving** in Settings keeps a lightweight `~20–28 MiB` PSS listener running (zero QML loaded while closed).
-  - Enabling **Launch at Login** creates `~/.config/autostart/io.github.zendrop.ZenDrop.desktop` (`zendrop --background`).
 
 ---
 
-## 4. Upgrading ZenDrop
+## 5. Upgrading ZenDrop
 
-Upgrading via `sudo apt upgrade`, `sudo pacman -U`, or `sudo dnf upgrade`:
-
-- Replaces only package-managed system files under `/usr/`.
-- **Preserves** all user settings (`~/.config/zendrop/settings.json`), local ECDSA P-256 identity keys (`~/.local/share/zendrop/identity/`), pinned trusted devices & transfer history (`~/.local/share/zendrop/zendrop.sqlite`, migrating SQLite schema versions idempotently), and custom user file-manager actions.
+Upgrading via `./install.sh`, `apt`, `pacman`, or `dnf` updates binaries under `/usr/` (or `~/.local/`) while preserving:
+- `~/.config/zendrop/settings.json`
+- `~/.local/share/zendrop/identity/` (local ECDSA P-256 keys)
+- `~/.local/share/zendrop/zendrop.sqlite` (trusted peers & transfer history)
+- `~/Downloads/ZenDrop` (received files)
 
 ---
 
-## 5. Reversible Uninstallation
+## 6. Reversible Uninstallation
 
-### Step 1 (Optional): Remove User File-Manager Context Menus
-
+### Automated Uninstall
 ```bash
-zendrop integrate uninstall --fm all
+# Stop background service, remove file-manager context menus, and remove binary/package:
+./uninstall.sh
+
+# Optional: also delete ~/.config/zendrop, ~/.local/share/zendrop, and ~/.cache/zendrop:
+./uninstall.sh --purge-data
 ```
-*(Removes only the `"Share with ZenDrop"` entry while preserving all unrelated custom actions in Thunar `uca.xml`, COSMIC Files `context_actions`, Dolphin, Nautilus, Caja, Nemo, PCManFM, PCManFM-Qt, and EFM.)*
 
-### Step 2: Remove the System Package
-
-- **Debian / Kali / Ubuntu:** `sudo apt remove zendrop` (or `sudo apt purge zendrop`)
-- **Arch Linux:** `sudo pacman -Rns zendrop`
-- **Fedora Linux:** `sudo dnf remove zendrop`
-
-Per Linux packaging policy, removing or purging the system package **never deletes user home-directory data** or received files (`~/Downloads/ZenDrop`).
-
-### Step 3 (Optional): Delete Local User Identity, Settings & History
-
-Only run this if you permanently want to erase your local cryptographic identity, pinned peers, and transfer history:
-
-```bash
-rm -rf ~/.config/zendrop \
-       ~/.local/share/zendrop \
-       ~/.cache/zendrop \
-       ~/.config/autostart/io.github.zendrop.ZenDrop.desktop
-```
+### Manual Package Removal
+1. `zendrop integrate uninstall --fm all`
+2. `systemctl --user disable --now zendrop.service 2>/dev/null || true`
+3. Remove package:
+   - **Debian / Kali / Ubuntu:** `sudo apt remove zendrop`
+   - **Arch Linux:** `sudo pacman -Rns zendrop`
+   - **Fedora:** `sudo dnf remove zendrop`

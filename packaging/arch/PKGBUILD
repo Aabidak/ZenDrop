@@ -4,7 +4,7 @@ pkgver=1.1.0
 pkgrel=1
 pkgdesc='Universal Linux nearby (TLS 1.3) and remote (Magic Wormhole) file sharing'
 arch=('x86_64' 'aarch64')
-url='https://github.com/zendrop-project/zendrop'
+url='https://github.com/Aabidak/ZenDrop'
 license=('Apache-2.0' 'MIT' 'CC0-1.0')
 depends=(
   'gcc-libs'

@@ -259,6 +259,7 @@ bool ConfigStore::updateSettingFromJson(const QString& key, const QJsonValue& va
     else if (key == QLatin1String("conflictPolicy")) next.conflictPolicy = val.toString();
     else if (key == QLatin1String("preferredInterface")) next.preferredInterface = val.toString();
     else if (key == QLatin1String("discoveryViewMode")) next.discoveryViewMode = val.toString();
+    else if (key == QLatin1String("listenPort")) next.listenPort = static_cast<quint16>(qBound(0, val.toInt(0), 65535));
     else if (key == QLatin1String("remoteMailboxUrl")) next.remoteMailboxUrl = val.toString().trimmed();
     else if (key == QLatin1String("remoteTransitRelay")) next.remoteTransitRelay = val.toString().trimmed();
     else if (key == QLatin1String("remoteAllowDirectP2p")) next.remoteAllowDirectP2p = val.toBool(true);
