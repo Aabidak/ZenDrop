@@ -499,6 +499,10 @@ void AppController::showMainWindow() {
     emit requestShowWindow();
 }
 
+bool AppController::trayAvailable() const {
+    return (m_sniTray && m_sniTray->isRegistered()) || m_legacyTrayActive || m_env.trayAvailable;
+}
+
 void AppController::setupTray(QWindow* mainWindow) {
     if (mainWindow)
         m_mainWindow = mainWindow;
@@ -506,7 +510,9 @@ void AppController::setupTray(QWindow* mainWindow) {
         return;
 
     auto* sni = new SniTrayIcon(this);
-    if (sni->registerOnSessionBus()) {
+    const bool registeredNow = sni->registerOnSessionBus();
+    if (registeredNow || m_env.displayServer == QLatin1String("wayland") ||
+        !(m_env.displayServer == QLatin1String("x11") && m_env.x11SystemTrayAvailable)) {
         m_sniTray = sni;
         connect(m_sniTray, &SniTrayIcon::openRequested, this, &AppController::showMainWindow);
         connect(m_sniTray, &SniTrayIcon::toggleEnabledRequested, this, [this](bool enabled) {

@@ -92,7 +92,7 @@ public:
     bool bannerIsError() const { return m_bannerIsError; }
     bool thunarInstalled() const;
     QVariantList fileManagersList() const;
-    bool trayAvailable() const { return m_sniTray != nullptr || m_legacyTrayActive || m_env.trayAvailable; }
+    bool trayAvailable() const;
     QVariantMap remoteStateMap() const;
     bool remoteBackendLoaded() const { return m_wormhole != nullptr; }
     QObject* caelestiaTheme() const { return m_caelestia; }

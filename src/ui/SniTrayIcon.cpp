@@ -5,9 +5,11 @@
 #include <QDBusInterface>
 #include <QDBusMetaType>
 #include <QDBusReply>
+#include <QDBusServiceWatcher>
 #include <QImage>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimer>
 #include <QtEndian>
 
 namespace zendrop {
@@ -188,6 +190,27 @@ SniTrayIcon::SniTrayIcon(QObject* parent) : QObject(parent) {
         renderNegativeSpaceZPixmap(24, true),
         renderNegativeSpaceZPixmap(32, true)
     };
+    auto* watcher = new QDBusServiceWatcher(
+        QStringLiteral("org.kde.StatusNotifierWatcher"),
+        QDBusConnection::sessionBus(),
+        QDBusServiceWatcher::WatchForRegistration,
+        this);
+    connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, [this](const QString&) {
+        QTimer::singleShot(300, this, [this]() {
+            if (!m_registered) {
+                registerOnSessionBus();
+            } else if (!m_connName.isEmpty() && !m_serviceName.isEmpty()) {
+                QDBusConnection conn(m_connName);
+                if (conn.isConnected()) {
+                    QDBusInterface w(QStringLiteral("org.kde.StatusNotifierWatcher"),
+                                     QStringLiteral("/StatusNotifierWatcher"),
+                                     QStringLiteral("org.kde.StatusNotifierWatcher"),
+                                     conn);
+                    w.call(QStringLiteral("RegisterStatusNotifierItem"), m_serviceName);
+                }
+            }
+        });
+    });
 }
 
 SniTrayIcon::~SniTrayIcon() {
