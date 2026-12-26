@@ -135,9 +135,9 @@ try_prebuilt_install() {
     if [[ "$DISTRO_ID" == "kali" ]] && command -v apt-get >/dev/null 2>&1; then
       pkg_file="zendrop_1.1.0-1kali1_amd64.deb"
     elif [[ "$DISTRO_ID" == "debian" ]] && command -v apt-get >/dev/null 2>&1; then
-      pkg_file="zendrop_1.1.0-1~deb13u1_amd64.deb"
+      pkg_file="zendrop_1.1.0-1.deb13u1_amd64.deb"
     elif [[ "$DISTRO_ID" == "ubuntu" ]] && command -v apt-get >/dev/null 2>&1; then
-      pkg_file="zendrop_1.1.0-1ubuntu1~26.04.1_amd64.deb"
+      pkg_file="zendrop_1.1.0-1ubuntu1.26.04.1_amd64.deb"
     elif command -v pacman >/dev/null 2>&1; then
       pkg_file="zendrop-1.1.0-1-x86_64.pkg.tar.zst"
     elif command -v dnf >/dev/null 2>&1; then
@@ -145,7 +145,7 @@ try_prebuilt_install() {
     fi
   elif [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
     if command -v apt-get >/dev/null 2>&1; then
-      pkg_file="zendrop_1.1.0-1~deb13u1_arm64.deb"
+      pkg_file="zendrop_1.1.0-1.deb13u1_arm64.deb"
     fi
   fi
 

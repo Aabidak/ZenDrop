@@ -131,18 +131,18 @@ sudo apt update && sudo apt install -y ./zendrop_1.1.0-1kali1_amd64.deb
 #### Debian 13 `trixie` (`amd64` or `arm64`)
 ```bash
 # For amd64 (replace amd64 with arm64 on 64-bit ARM systems):
-curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop_1.1.0-1~deb13u1_amd64.deb
+curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop_1.1.0-1.deb13u1_amd64.deb
 curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/SHA256SUMS
-grep "zendrop_1.1.0-1~deb13u1_amd64.deb" SHA256SUMS | sha256sum -c -
-sudo apt update && sudo apt install -y ./zendrop_1.1.0-1~deb13u1_amd64.deb
+grep "zendrop_1.1.0-1.deb13u1_amd64.deb" SHA256SUMS | sha256sum -c -
+sudo apt update && sudo apt install -y ./zendrop_1.1.0-1.deb13u1_amd64.deb
 ```
 
 #### Ubuntu 26.04 LTS (`amd64`)
 ```bash
-curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop_1.1.0-1ubuntu1~26.04.1_amd64.deb
+curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/zendrop_1.1.0-1ubuntu1.26.04.1_amd64.deb
 curl -fLO https://github.com/Aabidak/ZenDrop/releases/download/v1.1.0/SHA256SUMS
-grep "zendrop_1.1.0-1ubuntu1~26.04.1_amd64.deb" SHA256SUMS | sha256sum -c -
-sudo apt update && sudo apt install -y ./zendrop_1.1.0-1ubuntu1~26.04.1_amd64.deb
+grep "zendrop_1.1.0-1ubuntu1.26.04.1_amd64.deb" SHA256SUMS | sha256sum -c -
+sudo apt update && sudo apt install -y ./zendrop_1.1.0-1ubuntu1.26.04.1_amd64.deb
 ```
 
 #### Arch Linux / EndeavourOS / Manjaro (`x86_64`)
