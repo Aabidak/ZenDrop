@@ -135,10 +135,12 @@ Window {
     property real revealProgress: 0.0
     property bool trustChecked: false
     property bool dismissing: false
+    property bool revealSoundEmitted: false
 
     signal accepted(string sessionId, bool trustPeer)
     signal declined(string sessionId)
     signal cancelled(string sessionId)
+    signal revealStarted()
     signal finished()
 
     function smoother(e0, e1, x) {
@@ -208,6 +210,10 @@ Window {
         revealTimer.stop()
         if (reducedMotion) {
             revealProgress = 1.0
+            if (!revealSoundEmitted) {
+                revealSoundEmitted = true
+                revealStarted()
+            }
             if (!interactiveCard)
                 passiveHoldTimer.restart()
         } else if (!revealAnim.running && revealProgress < 0.99) {
@@ -228,6 +234,7 @@ Window {
         if (visible) {
             dismissing = false
             trustChecked = false
+            revealSoundEmitted = false
             if (freezeAtSec >= 0.0) {
                 if (cardOnly) {
                     revealProgress = smoother(0.0, 0.48, freezeAtSec)
@@ -239,6 +246,10 @@ Window {
             }
             if (reducedMotion) {
                 revealProgress = 1.0
+                if (!revealSoundEmitted) {
+                    revealSoundEmitted = true
+                    revealStarted()
+                }
                 if (!interactiveCard)
                     passiveHoldTimer.restart()
             } else {
@@ -268,6 +279,12 @@ Window {
         duration: 480
         easing.type: Easing.OutBack
         easing.overshoot: 0.32
+        onStarted: {
+            if (!cardWin.revealSoundEmitted && !cardWin.dismissing) {
+                cardWin.revealSoundEmitted = true
+                cardWin.revealStarted()
+            }
+        }
         onFinished: {
             if (!cardWin.interactiveCard && !cardWin.dismissing)
                 passiveHoldTimer.restart()

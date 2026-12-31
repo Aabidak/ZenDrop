@@ -24,7 +24,6 @@ OverlayController::OverlayController(QQmlEngine* engine,
                                      const RuntimeEnvironment& env,
                                      QObject* parent)
     : IOverlayHost(parent), m_config(config), m_caelestia(caelestia), m_env(env) {
-    m_rippleSoundTimer.setSingleShot(true);
     attachQmlEngine(engine);
 
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
@@ -772,9 +771,24 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
             });
         }
 
+        // Resolve liquid sound event to fire at the exact moment the top-center popup begins descending
+        m_pendingSoundEvent = -1;
+        if (spec.freezeAtMs < 0 && !(spec.mode == 3 && spec.cardOnly)) {
+            if (spec.mode == 0 || spec.mode == 3) {
+                m_pendingSoundEvent = static_cast<int>(SoundEvent::ConnectionRequest);
+            } else if (spec.mode == 1) {
+                m_pendingSoundEvent = static_cast<int>(SoundEvent::ConnectionAccepted);
+            } else if (spec.mode == 2) {
+                m_pendingSoundEvent = static_cast<int>(SoundEvent::TransferCompleted);
+            } else if (spec.mode == 4 || spec.mode == 5 || spec.mode == 6) {
+                m_pendingSoundEvent = static_cast<int>(SoundEvent::TransferFailed);
+            }
+        }
+
         connect(m_cardWindow, SIGNAL(accepted(QString,bool)), this, SIGNAL(requestAccepted(QString,bool)));
         connect(m_cardWindow, SIGNAL(declined(QString)), this, SIGNAL(requestDeclined(QString)));
         connect(m_cardWindow, SIGNAL(cancelled(QString)), this, SIGNAL(pendingRequestCancelled(QString)));
+        connect(m_cardWindow, SIGNAL(revealStarted()), this, SLOT(onCardRevealStarted()));
         connect(m_cardWindow, SIGNAL(finished()), this, SLOT(onCardFinished()));
         m_cardWindow->show();
         if (adapterName == QLatin1String("x11-composited")) {
@@ -787,41 +801,15 @@ bool OverlayController::launchWaveOverlayNow(const QueuedWaveSpec& spec) {
     m_activeAdapterName = adapterName;
     m_activeBlurMode = blurMode;
 
-    // 3. Synchronize approved Liquid Sonic Identity with the top-center radial ripple birth (t = 400 ms Signature)
-    //    or immediately (t = 0 ms) on card-only / Tier B floating notifications. Skip static freeze captures
-    //    and card-only outgoing nearby waiting pills (both endpoints play B3 upon authenticated acceptance).
-    m_rippleSoundTimer.stop();
-    m_rippleSoundTimer.disconnect();
-    if (isActive() && spec.freezeAtMs < 0 && !(spec.mode == 3 && spec.cardOnly)) {
-        SoundEvent sev = SoundEvent::ConnectionRequest;
-        bool hasEventSound = true;
-        if (spec.mode == 0 || spec.mode == 3) {
-            sev = SoundEvent::ConnectionRequest;
-        } else if (spec.mode == 1) {
-            sev = SoundEvent::ConnectionAccepted;
-        } else if (spec.mode == 2) {
-            sev = SoundEvent::TransferCompleted;
-        } else if (spec.mode == 4 || spec.mode == 5 || spec.mode == 6) {
-            sev = SoundEvent::TransferFailed;
-        } else {
-            hasEventSound = false;
-        }
-
-        if (hasEventSound) {
-            if (spawnWave) {
-                const int rippleBirthMs = qMax(0, static_cast<int>(std::lround((0.400 / 2.050) * totalWaveMs)) - 18);
-                connect(&m_rippleSoundTimer, &QTimer::timeout, this, [this, sev]() {
-                    if (m_config)
-                        SoundEngine::instance().play(sev, m_config->settings(), m_env);
-                });
-                m_rippleSoundTimer.start(rippleBirthMs);
-            } else {
-                SoundEngine::instance().play(sev, cfg, m_env);
-            }
-        }
-    }
-
     return isActive();
+}
+
+void OverlayController::onCardRevealStarted() {
+    const int ev = m_pendingSoundEvent;
+    m_pendingSoundEvent = -1;
+    if (ev >= 0 && m_config) {
+        SoundEngine::instance().play(static_cast<SoundEvent>(ev), m_config->settings(), m_env);
+    }
 }
 
 void OverlayController::onOverlayWaveCompleted() {
@@ -923,8 +911,7 @@ void OverlayController::onCardFinished() {
 
 void OverlayController::dismissActive(bool gracefulFade) {
     m_queuedSpec.valid = false;
-    m_rippleSoundTimer.stop();
-    m_rippleSoundTimer.disconnect();
+    m_pendingSoundEvent = -1;
     if (!isActive()) return;
     if (gracefulFade) {
         for (QQuickWindow* w : std::as_const(m_waveWindows)) {
@@ -943,8 +930,6 @@ void OverlayController::dismissActive(bool gracefulFade) {
 
 void OverlayController::destroyWaveWindowsNow() {
     m_wavePhaseActive = false;
-    m_rippleSoundTimer.stop();
-    m_rippleSoundTimer.disconnect();
     stopWindowChangeSafetyWatch();
     if (m_snapshotProvider)
         m_snapshotProvider->clearAndWipeAll();
@@ -961,6 +946,7 @@ void OverlayController::destroyWaveWindowsNow() {
 void OverlayController::destroyAllWindowsNow() {
     destroyWaveWindowsNow();
     m_activeMode = -1;
+    m_pendingSoundEvent = -1;
     if (m_cardWindow) {
         m_cardWindow->hide();
         m_cardWindow->releaseResources();

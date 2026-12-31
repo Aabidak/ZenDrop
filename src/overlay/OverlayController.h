@@ -64,6 +64,7 @@ public:
 
 private slots:
     void onOverlayWaveCompleted();
+    void onCardRevealStarted();
     void onCardFinished();
 
 private:
@@ -128,7 +129,7 @@ private:
     QElapsedTimer m_rateClock;
     bool m_hasShownOnce = false;
     int m_coalescedCount = 0;
-    QTimer m_rippleSoundTimer;
+    int m_pendingSoundEvent = -1;
     QueuedWaveSpec m_queuedSpec;
     OverlayMetrics m_lastMetrics;
 };

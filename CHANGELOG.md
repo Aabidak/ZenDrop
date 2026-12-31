@@ -7,7 +7,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added (Liquid Sonic Identity — Native Procedural Audio Engine)
 - **Original 4-Event Liquid-Glass Sonic Identity (`SoundEngine`, `assets/sounds/*.wav`, `scripts/synthesize_sounds.py`):**
-  - Embedded four procedurally synthesized `48 kHz` `16-bit` Mono LPCM WAV assets (`request.wav` Velvet Meniscus, `accepted.wav` Octave Halo Merge, `completed.wav` Octave Cushion Close, `failed.wav` Capillary Crown Rest; `< 55 KiB` each, `CC0-1.0`) synchronized with the `t = 400 ms` top-center radial water ripple and verified protocol milestones.
+  - Embedded four procedurally synthesized `48 kHz` `16-bit` Mono LPCM WAV assets (`request.wav` Velvet Meniscus, `accepted.wav` Octave Halo Merge, `completed.wav` Octave Cushion Close, `failed.wav` Capillary Crown Rest; `< 55 KiB` each, `CC0-1.0`) synchronized with the top-center floating popup descent (`OverlayCard::revealStarted`) and verified protocol milestones.
   - Implemented lazy `dlopen` `libpulse` playback (`+0.39 MiB` transient PSS, `0` idle background threads) with hardware sink-mute detection, `220 ms` anti-overlap gating, DND/lockscreen suppression, Settings toggle/volume/preview controls, and `282/282` passing CTest assertions.
 
 ### Added (Stage 7 — Universal Linux Distribution, Packaging & Installation Assurance)
