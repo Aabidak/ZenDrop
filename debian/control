@@ -22,6 +22,7 @@ Build-Depends:
  libxfixes-dev,
  libwayland-dev,
  libwayland-bin,
+ libpulse-dev,
  libsodium28 <!nocheck> | libsodium27 <!nocheck> | libsodium26 <!nocheck> | libsodium23 <!nocheck> | libsodium-dev <!nocheck>
 Homepage: https://github.com/Aabidak/ZenDrop
 Vcs-Browser: https://github.com/Aabidak/ZenDrop
@@ -42,6 +43,7 @@ Depends:
 Recommends:
  avahi-utils,
  liblayershellqtinterface6,
+ libpulse0,
  libsodium28 | libsodium27 | libsodium26 | libsodium23
 Suggests:
  wl-clipboard,

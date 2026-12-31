@@ -13,6 +13,7 @@ Copyright: 2018 Simon Ser
 License: Expat
 
 Files: assets/metainfo/io.github.zendrop.ZenDrop.metainfo.xml
+       assets/sounds/*.wav
 Copyright: 2026 ZenDrop Contributors
 License: CC0-1.0
 

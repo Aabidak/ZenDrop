@@ -4,6 +4,7 @@
 #include "core/Environment.h"
 #include "core/Identity.h"
 #include "core/SingleInstance.h"
+#include "core/SoundEngine.h"
 #include "core/TransferEngine.h"
 #include "overlay/CaelestiaThemeAdapter.h"
 #include "overlay/WorkerOverlayHost.h"
@@ -236,6 +237,8 @@ int main(int argc, char* argv[]) {
     configureHybridGpuMesaIfAppropriate();
     if (qEnvironmentVariableIsEmpty("QSG_TRANSIENT_IMAGES"))
         qputenv("QSG_TRANSIENT_IMAGES", "1");
+    if (qEnvironmentVariableIsEmpty("PULSE_PROP_media.role"))
+        qputenv("PULSE_PROP_media.role", "event");
     qunsetenv("QT_STYLE_OVERRIDE");
     qunsetenv("QT_QPA_PLATFORMTHEME");
 
@@ -510,6 +513,7 @@ int main(int argc, char* argv[]) {
 
     const int exitCode = app.exec();
     overlayHost.dismissActive(false);
+    SoundEngine::instance().shutdown();
     if (g_uiPluginLoaded) {
         if (const ZendropUiApi* ui = loadUiPlugin()) {
             ui->destroyMainWindow(&controller, &overlayHost);

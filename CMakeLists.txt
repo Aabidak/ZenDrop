@@ -108,6 +108,8 @@ add_library(zendrop_core STATIC
     src/core/LocalWormholeServer.cpp
     src/core/Environment.cpp
     src/core/SingleInstance.cpp
+    src/core/SoundEngine.cpp
+    src/core/zendrop_sounds.qrc
     src/desktop/FileManagerAdapter.cpp
     src/overlay/CaelestiaThemeAdapter.cpp
     src/ui/QrSvg.cpp

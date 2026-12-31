@@ -25,6 +25,7 @@ BuildRequires:  pkgconfig(x11)
 BuildRequires:  pkgconfig(xfixes)
 BuildRequires:  pkgconfig(wayland-client)
 BuildRequires:  wayland-devel
+BuildRequires:  pulseaudio-libs-devel
 
 Requires:       hicolor-icon-theme
 Requires:       qt6-qtbase >= 6.5
@@ -33,6 +34,7 @@ Requires:       qt6-qtsvg >= 6.5
 Requires:       qt6-qtwayland >= 6.5
 Recommends:     avahi-tools
 Recommends:     layer-shell-qt
+Recommends:     pulseaudio-libs
 Recommends:     libsodium
 Suggests:       wl-clipboard
 Suggests:       xclip

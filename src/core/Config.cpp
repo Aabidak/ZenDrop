@@ -91,7 +91,8 @@ bool ConfigStore::loadSettings() {
         return false;
 
     const QJsonObject o = doc.object();
-    m_settings.schemaVersion = o.value(QStringLiteral("schemaVersion")).toInt(1);
+    const int loadedSchema = o.value(QStringLiteral("schemaVersion")).toInt(1);
+    m_settings.schemaVersion = qMax(2, loadedSchema);
     m_settings.onboardingCompleted = o.value(QStringLiteral("onboardingCompleted")).toBool(false);
     m_settings.zendropEnabled = o.value(QStringLiteral("zendropEnabled")).toBool(true);
     m_settings.allowIncomingRequests = o.value(QStringLiteral("allowIncomingRequests")).toBool(true);
@@ -116,7 +117,13 @@ bool ConfigStore::loadSettings() {
     m_settings.accentColor = o.value(QStringLiteral("accentColor")).toString(m_settings.accentColor);
     m_settings.themeMode = o.value(QStringLiteral("themeMode")).toString(m_settings.themeMode);
     m_settings.highContrast = o.value(QStringLiteral("highContrast")).toBool(false);
-    m_settings.notificationSounds = o.value(QStringLiteral("notificationSounds")).toBool(false);
+    if (loadedSchema < 2 && !o.contains(QStringLiteral("notificationSoundVolume"))) {
+        // One-time v1 -> v2 Sonic Identity migration: pre-v2 configs had no UI sound control
+        m_settings.notificationSounds = true;
+    } else {
+        m_settings.notificationSounds = o.value(QStringLiteral("notificationSounds")).toBool(true);
+    }
+    m_settings.notificationSoundVolume = qBound(0.0, o.value(QStringLiteral("notificationSoundVolume")).toDouble(0.85), 1.25);
     m_settings.respectDnd = o.value(QStringLiteral("respectDnd")).toBool(true);
     m_settings.respectFullscreen = o.value(QStringLiteral("respectFullscreen")).toBool(true);
     m_settings.maxConcurrentTransfers = qBound(1, o.value(QStringLiteral("maxConcurrentTransfers")).toInt(2), 4);
@@ -162,6 +169,7 @@ QJsonObject ConfigStore::settingsToJson() const {
     o[QStringLiteral("themeMode")] = m_settings.themeMode;
     o[QStringLiteral("highContrast")] = m_settings.highContrast;
     o[QStringLiteral("notificationSounds")] = m_settings.notificationSounds;
+    o[QStringLiteral("notificationSoundVolume")] = m_settings.notificationSoundVolume;
     o[QStringLiteral("respectDnd")] = m_settings.respectDnd;
     o[QStringLiteral("respectFullscreen")] = m_settings.respectFullscreen;
     o[QStringLiteral("maxConcurrentTransfers")] = m_settings.maxConcurrentTransfers;
@@ -189,6 +197,7 @@ bool ConfigStore::saveSettings(const AppSettings& s, QString* errorOut) {
         m_settings.deviceName = QStringLiteral("Linux Device");
     m_settings.animationIntensity = qBound(0.25, m_settings.animationIntensity, 1.0);
     m_settings.frostedBlurStrength = qBound(0.0, m_settings.frostedBlurStrength, 1.5);
+    m_settings.notificationSoundVolume = qBound(0.0, m_settings.notificationSoundVolume, 1.25);
     const QString normPreset = m_settings.animationPreset.trimmed().toLower();
     m_settings.animationPreset = (normPreset == QLatin1String("elegant") || normPreset == QLatin1String("cinematic"))
         ? normPreset
@@ -248,7 +257,8 @@ bool ConfigStore::updateSettingFromJson(const QString& key, const QJsonValue& va
     else if (key == QLatin1String("accentColor")) next.accentColor = val.toString();
     else if (key == QLatin1String("themeMode")) next.themeMode = val.toString();
     else if (key == QLatin1String("highContrast")) next.highContrast = val.toBool(false);
-    else if (key == QLatin1String("notificationSounds")) next.notificationSounds = val.toBool();
+    else if (key == QLatin1String("notificationSounds")) next.notificationSounds = val.toBool(true);
+    else if (key == QLatin1String("notificationSoundVolume")) next.notificationSoundVolume = val.toDouble(0.85);
     else if (key == QLatin1String("respectDnd")) next.respectDnd = val.toBool();
     else if (key == QLatin1String("respectFullscreen")) next.respectFullscreen = val.toBool();
     else if (key == QLatin1String("maxConcurrentTransfers")) next.maxConcurrentTransfers = val.toInt(2);

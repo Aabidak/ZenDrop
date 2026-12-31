@@ -1,0 +1,8 @@
+<RCC>
+    <qresource prefix="/sounds">
+        <file alias="request.wav">../../assets/sounds/request.wav</file>
+        <file alias="accepted.wav">../../assets/sounds/accepted.wav</file>
+        <file alias="completed.wav">../../assets/sounds/completed.wav</file>
+        <file alias="failed.wav">../../assets/sounds/failed.wav</file>
+    </qresource>
+</RCC>

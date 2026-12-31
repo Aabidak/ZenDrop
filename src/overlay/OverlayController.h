@@ -15,6 +15,7 @@
 #include <QQuickWindow>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
 namespace zendrop {
 
@@ -127,6 +128,7 @@ private:
     QElapsedTimer m_rateClock;
     bool m_hasShownOnce = false;
     int m_coalescedCount = 0;
+    QTimer m_rippleSoundTimer;
     QueuedWaveSpec m_queuedSpec;
     OverlayMetrics m_lastMetrics;
 };

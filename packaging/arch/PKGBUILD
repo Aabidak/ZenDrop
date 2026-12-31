@@ -23,6 +23,7 @@ depends=(
 )
 makedepends=(
   'cmake>=3.22'
+  'libpulse'
   'ninja'
   'pkgconf'
   'qt6-shadertools>=6.5'
@@ -33,6 +34,7 @@ checkdepends=(
 optdepends=(
   'avahi: mDNS / DNS-SD nearby LAN discovery'
   'layer-shell-qt: Wayland zwlr_layer_shell_v1 floating overlays'
+  'libpulse: liquid water-droplet notification audio via PipeWire-Pulse or PulseAudio'
   'libsodium: Magic Wormhole one-time-code remote sharing'
   'wl-clipboard: explicit CLI clipboard sharing on Wayland'
   'xclip: explicit CLI clipboard sharing on X11'

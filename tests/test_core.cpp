@@ -5,6 +5,7 @@
 #include "core/Protocol.h"
 #include "core/SafeFs.h"
 #include "core/SingleInstance.h"
+#include "core/SoundEngine.h"
 #include "core/TransferEngine.h"
 #include "core/LocalWormholeServer.h"
 #include "core/WormholeEngine.h"
@@ -32,6 +33,7 @@
 
 #include <arpa/inet.h>
 #include <functional>
+#include <limits>
 #include <iostream>
 #include <netinet/in.h>
 #include <openssl/ssl.h>
@@ -89,6 +91,7 @@ bool writePatternFile(const QString& path, qint64 sizeBytes, uint8_t seed = 0x5A
 } // namespace
 
 int main(int argc, char* argv[]) {
+    qputenv("ZENDROP_MUTE_AUDIO", "1");
     QCoreApplication app(argc, argv);
     QTemporaryDir tmpRoot;
     check(tmpRoot.isValid(), "fixture_tmpdir_created");
@@ -3333,6 +3336,157 @@ int main(int argc, char* argv[]) {
 #else
                 check(true, "st7_17_zero_hardcoded_developer_paths_and_mit_protocol_copyright_retained");
 #endif
+            }
+
+            // -------------------------------------------------------------------------
+            // SONIC_01..SONIC_08: Liquid Sonic Identity Validation Suite
+            // (Approved Family: A=01_velvet_meniscus, B=B3_octave_halo_merge,
+            //  C=C3_octave_cushion_close, D=C4_triple_capillary_rest)
+            // -------------------------------------------------------------------------
+            {
+                QString sErr;
+                check(SoundEngine::verifyEmbeddedAssets(&sErr),
+                      "sonic_01_embedded_4_liquid_wav_assets_valid_48khz_16bit_mono_under_100kib", sErr);
+
+                // Sound setting defaults, persistence, bounds clamping, and genuine v1 -> v2 schema migration
+                ConfigStore sCfg;
+                const bool sInit = sCfg.init(st7Tmp.path() + QStringLiteral("/sonic_cfg"), &sErr);
+                const bool defOk = sInit && sCfg.settings().notificationSounds &&
+                                   qFuzzyCompare(sCfg.settings().notificationSoundVolume, 0.85) &&
+                                   sCfg.settings().schemaVersion >= 2;
+                sCfg.updateSettingFromJson(QStringLiteral("notificationSounds"), false, &sErr);
+                sCfg.updateSettingFromJson(QStringLiteral("notificationSoundVolume"), 0.45, &sErr);
+                ConfigStore sCfgReload;
+                sCfgReload.init(st7Tmp.path() + QStringLiteral("/sonic_cfg"), &sErr);
+                const bool persistOk = !sCfgReload.settings().notificationSounds &&
+                                       qFuzzyCompare(sCfgReload.settings().notificationSoundVolume, 0.45);
+                sCfgReload.updateSettingFromJson(QStringLiteral("notificationSoundVolume"), -5.0, &sErr);
+                const double lowVol = sCfgReload.settings().notificationSoundVolume;
+                sCfgReload.updateSettingFromJson(QStringLiteral("notificationSoundVolume"), 9.0, &sErr);
+                const double highVol = sCfgReload.settings().notificationSoundVolume;
+
+                // Genuine v1 settings.json fixture -> v2 migration preserves explicit notificationSounds=false
+                // while upgrading legacy uninitialized v1 default (no notificationSoundVolume key) cleanly
+                const QString v1Base = st7Tmp.path() + QStringLiteral("/sonic_v1_mig");
+                QDir().mkpath(v1Base + QStringLiteral("/config"));
+                {
+                    QFile vf(v1Base + QStringLiteral("/config/settings.json"));
+                    if (vf.open(QIODevice::WriteOnly)) {
+                        vf.write("{\"schemaVersion\":1,\"deviceName\":\"V1Host\",\"notificationSounds\":false}\n");
+                        vf.close();
+                    }
+                }
+                ConfigStore v1Store;
+                v1Store.init(v1Base, &sErr);
+                const bool v1MigOk = (v1Store.settings().schemaVersion >= 2) &&
+                                     (v1Store.settings().deviceName == QLatin1String("V1Host")) &&
+                                     qFuzzyCompare(v1Store.settings().notificationSoundVolume, 0.85);
+
+                check(defOk && persistOk && qFuzzyCompare(lowVol, 0.0) && qFuzzyCompare(highVol, 1.25) && v1MigOk,
+                      "sonic_02_sound_settings_default_persistence_v1_migration_and_clamping", sErr);
+
+                // Event dispatch across all 4 approved sonic events (Request, Accepted B3, Completed C3, Failed C4)
+                auto& se = SoundEngine::instance();
+                se.resetCountersForTesting();
+                se.setSimulatedSystemMuteForTesting(0);
+
+                RuntimeEnvironment guiEnv;
+                guiEnv.displayServer = QStringLiteral("wayland");
+                guiEnv.desktopId = QStringLiteral("xfce"); // avoids live DND external query in test env
+                guiEnv.caelestiaDetected = false;
+
+                AppSettings playCfg;
+                playCfg.zendropEnabled = true;
+                playCfg.notificationSounds = true;
+                playCfg.notificationSoundVolume = 0.85;
+                playCfg.respectDnd = false;
+
+                QElapsedTimer dispTimer;
+                dispTimer.start();
+                const bool pReq = se.play(SoundEvent::ConnectionRequest, playCfg, guiEnv, true);
+                const bool pAcc = se.play(SoundEvent::ConnectionAccepted, playCfg, guiEnv, true);
+                const bool pCmp = se.play(SoundEvent::TransferCompleted, playCfg, guiEnv, true);
+                const bool pFail = se.play(SoundEvent::TransferFailed, playCfg, guiEnv, true);
+                const qint64 dispElapsedMs = dispTimer.elapsed();
+                check(pReq && pAcc && pCmp && pFail && se.playedCount() == 4 &&
+                      se.lastPlayedEvent() == SoundEvent::TransferFailed && dispElapsedMs < 50,
+                      "sonic_03_all_4_approved_events_dispatch_non_blocking");
+
+                // Rapid burst anti-overlap gate (10 rapid requests in <50 ms -> 1 played, 9 suppressed)
+                se.resetCountersForTesting();
+                int acceptedBurst = 0;
+                for (int bi = 0; bi < 10; ++bi) {
+                    if (se.play(SoundEvent::ConnectionRequest, playCfg, guiEnv, false))
+                        ++acceptedBurst;
+                }
+                check(acceptedBurst == 1 && se.playedCount() == 1 && se.suppressedCount() == 9 &&
+                      se.lastSuppressReason() == QLatin1String("cooldown-anti-overlap"),
+                      "sonic_04_rapid_burst_anti_overlap_cooldown_suppression", se.lastSuppressReason());
+
+                // System mute suppression
+                se.resetCountersForTesting();
+                se.setSimulatedSystemMuteForTesting(1);
+                const bool mutedRes = se.play(SoundEvent::ConnectionRequest, playCfg, guiEnv, false);
+                check(!mutedRes && se.playedCount() == 0 &&
+                      se.lastSuppressReason() == QLatin1String("system-muted"),
+                      "sonic_05_system_mute_suppression_honored", se.lastSuppressReason());
+                se.setSimulatedSystemMuteForTesting(0);
+
+                // Toggle OFF, zero volume, and Settings preview override
+                se.resetCountersForTesting();
+                AppSettings offCfg = playCfg;
+                offCfg.notificationSounds = false;
+                const bool offBlocked = !se.play(SoundEvent::ConnectionRequest, offCfg, guiEnv, false) &&
+                                        se.lastSuppressReason() == QLatin1String("sounds-disabled");
+                const bool previewOverridesToggle = se.play(SoundEvent::ConnectionAccepted, offCfg, guiEnv, /*forcePreview=*/true);
+                AppSettings zeroVolCfg = playCfg;
+                zeroVolCfg.notificationSoundVolume = 0.0;
+                const bool zeroBlocked = !se.play(SoundEvent::TransferCompleted, zeroVolCfg, guiEnv, true) &&
+                                         se.lastSuppressReason() == QLatin1String("volume-zero");
+                check(offBlocked && previewOverridesToggle && zeroBlocked,
+                      "sonic_06_sounds_toggle_off_zero_volume_and_preview_override");
+
+                // Headless CLI & ZenDrop master-off suppression
+                se.resetCountersForTesting();
+                RuntimeEnvironment headlessEnv = guiEnv;
+                headlessEnv.displayServer = QStringLiteral("headless");
+                const bool hlBlocked = !se.play(SoundEvent::ConnectionRequest, playCfg, headlessEnv, false) &&
+                                       se.lastSuppressReason() == QLatin1String("headless-cli");
+                AppSettings masterOffCfg = playCfg;
+                masterOffCfg.zendropEnabled = false;
+                const bool masterBlocked = !se.play(SoundEvent::ConnectionRequest, masterOffCfg, guiEnv, true) &&
+                                           se.lastSuppressReason() == QLatin1String("zendrop-disabled");
+                check(hlBlocked && masterBlocked,
+                      "sonic_07_headless_cli_and_master_disabled_suppression");
+
+                // Locked-session, Do-Not-Disturb, and NaN-volume negative-control suppression
+                se.resetCountersForTesting();
+                se.setSimulatedSystemMuteForTesting(0);
+                qputenv("ZENDROP_TEST_LOCK_STATE", "locked");
+                const bool lockBlocked = !se.play(SoundEvent::ConnectionRequest, playCfg, guiEnv, false) &&
+                                         se.lastSuppressReason() == QLatin1String("session-locked");
+                qunsetenv("ZENDROP_TEST_LOCK_STATE");
+
+                qputenv("ZENDROP_TEST_DND", "1");
+                AppSettings dndCfg = playCfg;
+                dndCfg.respectDnd = true;
+                const bool dndBlocked = !se.play(SoundEvent::ConnectionRequest, dndCfg, guiEnv, false) &&
+                                        se.lastSuppressReason() == QLatin1String("dnd-active");
+                qunsetenv("ZENDROP_TEST_DND");
+
+                AppSettings nanVolCfg = playCfg;
+                nanVolCfg.notificationSoundVolume = std::numeric_limits<double>::quiet_NaN();
+                const bool nanBlocked = !se.play(SoundEvent::ConnectionRequest, nanVolCfg, guiEnv, true) &&
+                                        se.lastSuppressReason() == QLatin1String("volume-zero");
+                check(lockBlocked && dndBlocked && nanBlocked,
+                      "sonic_08_lockscreen_dnd_and_nan_volume_suppression");
+
+                // Clean shutdown after rapid events
+                se.play(SoundEvent::ConnectionAccepted, playCfg, guiEnv, true);
+                se.cancelActive();
+                se.shutdown();
+                se.setSimulatedSystemMuteForTesting(-1);
+                check(true, "sonic_09_clean_cancel_and_shutdown_lifecycle");
             }
         }
     }

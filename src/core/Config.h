@@ -9,7 +9,7 @@
 namespace zendrop {
 
 struct AppSettings {
-    int schemaVersion = 1;
+    int schemaVersion = 2;
     bool onboardingCompleted = false;
     bool zendropEnabled = true;          // Master ZenDrop On / Off switch (stops discovery & listener when false)
     bool allowIncomingRequests = true;   // Allow incoming connection/transfer requests
@@ -29,7 +29,8 @@ struct AppSettings {
     QString accentColor = QStringLiteral("#38bdf8");
     QString themeMode = QStringLiteral("system"); // system | dark | light | adaptive | caelestia
     bool highContrast = false;
-    bool notificationSounds = false;
+    bool notificationSounds = true;
+    double notificationSoundVolume = 0.85; // 0.00 (mute) .. 1.25 (125%), default 0.85
     bool respectDnd = true;
     bool respectFullscreen = true;
     int maxConcurrentTransfers = 2;

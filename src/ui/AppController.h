@@ -160,6 +160,7 @@ public:
     Q_INVOKABLE void openContainingFolder(const QString& path);
     Q_INVOKABLE void clearBanner();
     Q_INVOKABLE void previewFluidWave(int mode, int freezeAtMs = -1);
+    Q_INVOKABLE void previewSound(const QString& kind);
     Q_INVOKABLE void dismissActiveOverlay();
     Q_INVOKABLE bool installThunarIntegration();
     Q_INVOKABLE bool uninstallThunarIntegration();
@@ -207,6 +208,7 @@ private:
     void syncTrustToDiscovery();
     void syncTrayState();
     void setBanner(const QString& msg, bool isError = false);
+    void playFallbackSound(int eventCode);
     void recomputeSelectedSize();
     void collectStagedPreview(int* countOut, qint64* totalBytesOut, QStringList* namesOut) const;
 

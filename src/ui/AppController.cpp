@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include "../core/SoundEngine.h"
 #include "QrSvg.h"
 #include "SniTrayIcon.h"
 
@@ -148,6 +149,7 @@ AppController::AppController(Identity* identity,
         m_pendingRequestOverlayShown = shown;
         emit pendingRequestChanged();
         if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::ConnectionRequest));
             const QString notifBody = s.previewFileCount > 0
                 ? QStringLiteral("%1 (%2 item(s), %3) · SAS %4").arg(desc).arg(s.previewFileCount).arg(totalSz, s.sasCode)
                 : QStringLiteral("%1 · SAS %2").arg(desc, s.sasCode);
@@ -174,8 +176,10 @@ AppController::AppController(Identity* identity,
         bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine())
             shown = m_overlay->showConnectionConfirmed(s.peerDisplayName, QStringLiteral("Encrypted nearby connection established"));
-        if (!shown)
+        if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::ConnectionAccepted));
             sendDesktopNotification(QStringLiteral("Connected to ") + s.peerDisplayName, QStringLiteral("Encrypted nearby TLS 1.3 connection established"));
+        }
         emit navigateToTab(1);
 
         if (m_multiSendSessionPaths.contains(s.sessionId)) {
@@ -217,8 +221,10 @@ AppController::AppController(Identity* identity,
         } else if (m_overlay) {
             m_overlay->dismissActive(true);
         }
-        if (!shown)
+        if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::TransferFailed));
             sendDesktopNotification(tTitle, tSub);
+        }
         setBanner(QStringLiteral("Connection with %1 %2").arg(peerName.isEmpty() ? QStringLiteral("peer") : peerName, reason.toLower()), false);
     });
 
@@ -242,8 +248,10 @@ AppController::AppController(Identity* identity,
         } else if (m_overlay) {
             m_overlay->dismissActive(true);
         }
-        if (!shown)
+        if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::TransferFailed));
             sendDesktopNotification(QStringLiteral("Connection failed"), failSub);
+        }
         setBanner(reason, true);
     });
 
@@ -305,6 +313,7 @@ AppController::AppController(Identity* identity,
                     /*isRemote=*/false);
             }
             if (!shownExternalConsent) {
+                playFallbackSound(static_cast<int>(SoundEvent::ConnectionRequest));
                 if (!replaceNeedsExplicitConfirm && !isMainWindowOpen() && m_env.notificationActionsSupported &&
                     !EnvironmentDetector::isSessionLockedOrUnknown()) {
                     sendInteractiveRequestNotification(
@@ -342,8 +351,10 @@ AppController::AppController(Identity* identity,
             bool shown = false;
             if (m_overlay && m_overlay->hasQmlEngine())
                 shown = m_overlay->showStatusToast(isCancel ? QStringLiteral("cancelled") : QStringLiteral("declined"), tTitle, tSub);
-            if (!shown)
+            if (!shown) {
+                playFallbackSound(static_cast<int>(SoundEvent::TransferFailed));
                 sendDesktopNotification(tTitle, tSub);
+            }
         }
     });
 
@@ -365,8 +376,10 @@ AppController::AppController(Identity* identity,
         bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine())
             shown = m_overlay->showStatusToast(QStringLiteral("completed"), QStringLiteral("Transfer complete"), toastSub);
-        if (!shown)
+        if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::TransferCompleted));
             sendDesktopNotification(QStringLiteral("ZenDrop transfer complete"), toastSub);
+        }
     });
 
     connect(m_engine, &TransferEngine::transferFailed, this, [this](const TransferState& ts) {
@@ -384,8 +397,10 @@ AppController::AppController(Identity* identity,
         bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine())
             shown = m_overlay->showStatusToast(QStringLiteral("failed"), QStringLiteral("Transfer failed"), errText);
-        if (!shown)
+        if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::TransferFailed));
             sendDesktopNotification(QStringLiteral("Transfer failed"), errText);
+        }
     });
 
     connect(m_engine, &TransferEngine::peerRequestedFiles, this, [this](const QString& /*sid*/, const QString& peerName, const QString& note) {
@@ -481,6 +496,7 @@ void AppController::quitApplication() {
     }
     if (m_overlay)
         m_overlay->dismissActive(false);
+    SoundEngine::instance().shutdown();
     QCoreApplication::quit();
 }
 
@@ -592,6 +608,7 @@ void AppController::applyRuntimeNetworkPolicy() {
         }
         if (m_overlay)
             m_overlay->dismissActive(false);
+        SoundEngine::instance().cancelActive();
         m_hasActiveSession = false;
         m_activeSessionId.clear();
         m_hasPendingRequest = false;
@@ -1634,6 +1651,27 @@ void AppController::previewFluidWave(int mode, int freezeAtMs) {
     m_overlay->showPreviewWave(mode, freezeAtMs);
 }
 
+void AppController::previewSound(const QString& kind) {
+    const QString k = kind.trimmed().toLower();
+    SoundEvent ev = SoundEvent::ConnectionRequest;
+    if (k == QLatin1String("accepted") || k == QLatin1String("connected"))
+        ev = SoundEvent::ConnectionAccepted;
+    else if (k == QLatin1String("completed") || k == QLatin1String("complete"))
+        ev = SoundEvent::TransferCompleted;
+    else if (k == QLatin1String("failed") || k == QLatin1String("declined") || k == QLatin1String("cancelled"))
+        ev = SoundEvent::TransferFailed;
+    SoundEngine::instance().play(ev, m_config->settings(), m_env, /*forcePreview=*/true);
+}
+
+void AppController::playFallbackSound(int eventCode) {
+    // Skip fallback audio when visual overlay was suppressed specifically due to incoming spam rate-limiting
+    if (m_overlay && m_overlay->lastMetrics().suppressed &&
+        m_overlay->lastMetrics().suppressReason == QLatin1String("Incoming overlay rate-limited")) {
+        return;
+    }
+    SoundEngine::instance().play(static_cast<SoundEvent>(eventCode), m_config->settings(), m_env);
+}
+
 void AppController::dismissActiveOverlay() {
     if (m_hasPendingRequest) {
         declineIncomingRequest(m_pendingRequest.sessionId);
@@ -1876,6 +1914,7 @@ WormholeEngine* AppController::ensureWormholeEngine() {
             if (shown) ++m_remoteOverlayCount;
         }
         if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::ConnectionRequest));
             sendDesktopNotification(
                 QStringLiteral("Authenticated with ") + peerName,
                 QStringLiteral("Waiting for recipient approval · Code %1").arg(verifierCode));
@@ -1927,6 +1966,7 @@ WormholeEngine* AppController::ensureWormholeEngine() {
         m_pendingRequestOverlayShown = shown;
         emit pendingRequestChanged();
         if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::ConnectionRequest));
             sendInteractiveRequestNotification(
                 offer.sessionId,
                 QStringLiteral("Remote transfer from ") + offer.senderName,
@@ -1946,8 +1986,10 @@ WormholeEngine* AppController::ensureWormholeEngine() {
             shown = m_overlay->showConnectionConfirmed(peerName, sub);
             if (shown) ++m_remoteOverlayCount;
         }
-        if (!shown)
+        if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::ConnectionAccepted));
             sendDesktopNotification(QStringLiteral("Connected to ") + peerName, sub);
+        }
         setBanner(QStringLiteral("Connected to %1 via %2 — streaming encrypted files").arg(peerName, transportMode), false);
         emit remoteChanged();
     });
@@ -1991,8 +2033,10 @@ WormholeEngine* AppController::ensureWormholeEngine() {
         bool shown = false;
         if (m_overlay && m_overlay->hasQmlEngine())
             shown = m_overlay->showStatusToast(QStringLiteral("completed"), QStringLiteral("Transfer complete"), toastSub);
-        if (!shown)
+        if (!shown) {
+            playFallbackSound(static_cast<int>(SoundEvent::TransferCompleted));
             sendDesktopNotification(QStringLiteral("ZenDrop remote transfer complete"), toastSub);
+        }
     });
 
     connect(m_wormhole.get(), &WormholeEngine::sessionEnded, this,
@@ -2066,8 +2110,10 @@ WormholeEngine* AppController::ensureWormholeEngine() {
             } else if (m_overlay && m_overlay->isActive()) {
                 m_overlay->dismissActive(true);
             }
-            if (!shown && !tTitle.isEmpty())
+            if (!shown && !tTitle.isEmpty()) {
+                playFallbackSound(static_cast<int>(SoundEvent::TransferFailed));
                 sendDesktopNotification(tTitle, tSub);
+            }
 
             const bool isErr = (termState == WormholeEngine::State::Failed || termState == WormholeEngine::State::Expired);
             setBanner(reason, isErr);

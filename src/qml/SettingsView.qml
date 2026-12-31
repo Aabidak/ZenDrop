@@ -361,6 +361,61 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text { text: "Liquid notification sounds"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
+                            Text { text: "Subtle water-droplet sonic feedback synchronized with incoming requests, confirmed connections, completions, and failures."; font.pixelSize: 11; color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        }
+                        ZenSwitch { theme: root.theme; accessibleLabel: "Liquid notification sounds"; checked: cfg.notificationSounds !== false; onToggled: function(v) { App.setSetting("notificationSounds", v) } }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        opacity: cfg.notificationSounds !== false ? 1.0 : 0.5
+                        Text { text: "Sound volume"; font.pixelSize: 13; color: theme.textPrimary; Layout.preferredWidth: 168 }
+                        Slider {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 80
+                            enabled: cfg.notificationSounds !== false
+                            from: 0.00
+                            to: 1.25
+                            stepSize: 0.05
+                            value: cfg.notificationSoundVolume !== undefined ? cfg.notificationSoundVolume : 0.85
+                            onMoved: App.setSetting("notificationSoundVolume", Math.round(value * 100) / 100)
+                        }
+                        Text { text: Math.round(((cfg.notificationSoundVolume !== undefined ? cfg.notificationSoundVolume : 0.85)) * 100) + "%"; font.family: "monospace"; font.pixelSize: 11; color: theme.textSecondary; Layout.preferredWidth: 38; horizontalAlignment: Text.AlignRight }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        opacity: cfg.notificationSounds !== false ? 1.0 : 0.5
+                        Text { text: "Preview sounds"; font.pixelSize: 12; color: theme.textSecondary; Layout.preferredWidth: 168 }
+                        Repeater {
+                            model: [
+                                { id: "request", label: "Request" },
+                                { id: "accepted", label: "Connected" },
+                                { id: "completed", label: "Completed" },
+                                { id: "failed", label: "Failed" }
+                            ]
+                            delegate: Button {
+                                required property var modelData
+                                text: modelData.label
+                                implicitHeight: 28
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                enabled: cfg.notificationSounds !== false
+                                onClicked: App.previewSound(modelData.id)
+                                background: Rectangle { radius: theme.radiusSm; color: theme.surfaceElevated; border.width: 1; border.color: theme.border }
+                                contentItem: Text { text: parent.text; font.pixelSize: 11; color: theme.textPrimary; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
                         Text { text: "Notifications (respect Do Not Disturb)"; font.pixelSize: 13; color: theme.textPrimary; Layout.fillWidth: true }
                         ZenSwitch { theme: root.theme; checked: Boolean(cfg.respectDnd); onToggled: function(v) { App.setSetting("respectDnd", v) } }
                     }

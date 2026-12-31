@@ -15,7 +15,7 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1798051200}"
 
 echo "[1/5] Ensuring clean Release build & passing CTest suite..."
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
-cmake --build "${BUILD_DIR}" -j"$(nproc)"
+cmake --build "${BUILD_DIR}" -j"${ZENDROP_BUILD_JOBS:-2}"
 ctest --test-dir "${BUILD_DIR}" --output-on-failure
 
 echo "[2/5] Staging FHS package tree..."
@@ -39,7 +39,7 @@ Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6, libstdc++6, libqt6core6t64 | libqt6core6, libqt6gui6, libqt6widgets6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, libqt6network6, libqt6dbus6, libqt6svg6, qt6-wayland, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-effects, libssl3t64 | libssl3, libsqlite3-0, zlib1g, libx11-6, libxfixes3, libwayland-client0
-Recommends: avahi-utils, liblayershellqtinterface6, libsodium28 | libsodium27 | libsodium26 | libsodium23
+Recommends: avahi-utils, liblayershellqtinterface6, libpulse0, libsodium28 | libsodium27 | libsodium26 | libsodium23
 Maintainer: ZenDrop Maintainers <maintainers@zendrop.invalid>
 Homepage: https://github.com/Aabidak/ZenDrop
 Description: Universal Linux-native nearby (TLS 1.3) and remote (Magic Wormhole) file sharing

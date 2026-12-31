@@ -1,4 +1,5 @@
 #include "UiPlugin.h"
+#include "../core/SoundEngine.h"
 #include "../overlay/OverlayController.h"
 
 #include <QAction>
@@ -350,6 +351,7 @@ int apiRunOverlayWorker(int /*argc*/,
     const int rc = app->exec();
     overlay.dismissActive(false);
     overlay.attachQmlEngine(nullptr);
+    SoundEngine::instance().shutdown();
     return rc;
 }
 

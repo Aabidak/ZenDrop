@@ -146,6 +146,7 @@ def make_isolated_env(home_dir: str, rt_dir: str, x11_display: str = "", dbus_ad
     env = os.environ.copy()
     env["ZENDROP_HOME"] = home_dir
     env["NO_AT_BRIDGE"] = "1"
+    env["ZENDROP_MUTE_AUDIO"] = "1"
     if dbus_addr:
         env["DBUS_SESSION_BUS_ADDRESS"] = dbus_addr
     if x11_display:
